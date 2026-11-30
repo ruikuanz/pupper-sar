@@ -79,7 +79,13 @@ export class PoseCamera {
       this.draw(landmarks);
       if (this.moves.calibrating) this.status = "calibrating: stand still in the middle";
       else if (!this.moves.ready) this.status = "can't see you: step back until hips and shoulders are in view";
-      else this.status = `tracking: ${["left", "centre", "right"][this.moves.lane]}${this.moves.crouched ? ", squat" : ""}${this.moves.airborne ? ", jump" : ""}`;
+      else {
+        const m = this.moves, jogLevel = m.rules.idle === "jog";
+        const legs = !jogLevel ? "" : !m.kneesVisible(now / 1000) ? ", knees not in view" : m.jogging ? ", jogging" : ", standing";
+        this.status = `tracking: ${["left", "centre", "right"][m.lane]}${legs}` +
+          `${m.crouched ? (m.rules.squat === "pushup" ? ", push-up" : ", squat") : ""}` +
+          `${m.airborne ? (m.rules.jump === "star" ? ", star jump" : ", jump") : ""}`;
+      }
     }
     requestAnimationFrame(() => this.loop());
   }

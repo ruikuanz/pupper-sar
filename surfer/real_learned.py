@@ -15,9 +15,15 @@ training (real/train.py) is done on the laptop and needs PyTorch.
 
 The network, which train.py must build identically (LAYERS):
 
-    2 pictures, 160 x 90, blue-green-red each      6 x 90 x 160
-    4 convolutions, each halving the picture       64 x 6 x 10
+    the track part of 2 pictures (CROP), 224 x 132, blue-green-red each    6 x 132 x 224
+    4 convolutions, each halving the picture                              64 x 9 x 14
     2 ordinary layers                               5 numbers: none, left, right, jump, squat
+
+A model file usually holds several such networks, trained the same way from
+different random starts; their answers are averaged. One network alone is a
+matter of luck (on the same recordings, three of them scored from 0.73 to
+0.79 on the runs kept aside); the average is as good as the luckiest and
+makes fewer confident mistakes.
 """
 
 from __future__ import annotations
@@ -30,7 +36,11 @@ import cv2
 import numpy as np
 
 MOVES = ("none", "left", "right", "jump", "squat")
-INPUT_W, INPUT_H = 160, 90     # the pictures are shrunk to this before the network sees them
+# The network sees the part of the picture where the track is (CROP, as fractions of the game's
+# picture: left, top, right, bottom), at the size of the recordings (half of 640 x 360). The sky,
+# the score and the far edges are left out, so the pixels go where the obstacles are.
+CROP = (0.15, 0.18, 0.85, 0.91)
+INPUT_W, INPUT_H = 224, 132
 GAP_S = 0.10                   # the second picture is this much game time older: it shows what is moving
 # (kind, outputs, kernel, stride): 3 = the size of the patch a convolution looks at, 2 = it halves the picture.
 LAYERS = (("conv", 24, 5, 2), ("conv", 32, 3, 2), ("conv", 48, 3, 2), ("conv", 64, 3, 2), ("full", 128), ("full", len(MOVES)))
@@ -40,10 +50,13 @@ HISTORY_S = 0.5                # how much game time of pictures to keep, for the
 
 
 def small(view_bgr: np.ndarray) -> np.ndarray:
-    """A picture of the game at the size the network was trained on."""
+    """The track part of a picture of the game, at the size the network was trained on."""
     if view_bgr.shape[1] == INPUT_W and view_bgr.shape[0] == INPUT_H:
         return view_bgr
-    return cv2.resize(view_bgr, (INPUT_W, INPUT_H), interpolation=cv2.INTER_AREA)
+    height, width = view_bgr.shape[:2]
+    left, top, right, bottom = CROP
+    part = view_bgr[round(top * height):round(bottom * height), round(left * width):round(right * width)]
+    return cv2.resize(part, (INPUT_W, INPUT_H), interpolation=cv2.INTER_AREA)
 
 
 def pair(now_small: np.ndarray, earlier_small: np.ndarray) -> np.ndarray:
@@ -66,16 +79,20 @@ class Net:
     def __init__(self, path: str | Path) -> None:
         with np.load(path, allow_pickle=False) as file:
             self.meta = json.loads(str(file["meta"]))
-            self.layers = []
-            for index, layer in enumerate(LAYERS):
-                self.layers.append((layer, file[f"w{index}"].astype(np.float32), file[f"b{index}"].astype(np.float32)))
-        if tuple(self.meta["moves"]) != MOVES or self.meta["input"] != [INPUT_W, INPUT_H]:
-            raise ValueError(f"{path} was trained for a different network than this file describes")
+            if (tuple(self.meta["moves"]) != MOVES or self.meta["input"] != [INPUT_W, INPUT_H]
+                    or self.meta.get("crop") != list(CROP) or self.meta.get("layers") != [list(layer) for layer in LAYERS]):
+                raise ValueError(f"{path} was trained for a different network than this file describes: "
+                                 "train it again with real/train.py")
+            self.nets = []
+            for net in range(int(self.meta.get("nets", 1))):
+                prefix = f"n{net}_" if "nets" in self.meta else ""
+                self.nets.append([(layer, file[f"{prefix}w{index}"].astype(np.float32), file[f"{prefix}b{index}"].astype(np.float32))
+                                  for index, layer in enumerate(LAYERS)])
 
-    def __call__(self, x: np.ndarray) -> np.ndarray:
-        """Picture pair (6 x 90 x 160) -> how likely each of MOVES is (5 numbers that add up to 1)."""
-        last = len(self.layers) - 1
-        for index, (layer, weights, bias) in enumerate(self.layers):
+    @staticmethod
+    def one(layers: list, x: np.ndarray) -> np.ndarray:
+        last = len(layers) - 1
+        for index, (layer, weights, bias) in enumerate(layers):
             if layer[0] == "conv":
                 x = convolve(x, weights, bias, layer[3])
             else:
@@ -85,13 +102,23 @@ class Net:
         x = np.exp(x - x.max())
         return x / x.sum()
 
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        """Picture pair (6 x 132 x 224) -> how likely each of MOVES is (5 numbers that add up to 1),
+        averaged over the networks in the file."""
+        return np.mean([self.one(layers, x) for layers in self.nets], axis=0)
 
-def save(path: str | Path, arrays: list[tuple[np.ndarray, np.ndarray]], meta: dict) -> None:
-    """Write a model file: the (weights, bias) of each of LAYERS, and a note about how it was trained."""
-    meta = {**meta, "moves": list(MOVES), "input": [INPUT_W, INPUT_H], "gap_s": GAP_S}
+
+def save(path: str | Path, nets: list, meta: dict) -> None:
+    """Write a model file: for each network, the (weights, bias) of each of LAYERS; and a note about
+    how it was trained. `nets` may also be a single network's list of (weights, bias)."""
+    if nets and isinstance(nets[0], tuple):
+        nets = [nets]
+    meta = {**meta, "moves": list(MOVES), "input": [INPUT_W, INPUT_H], "crop": list(CROP),
+            "layers": [list(layer) for layer in LAYERS], "gap_s": GAP_S, "nets": len(nets)}
     numbers = {"meta": np.array(json.dumps(meta))}
-    for index, (weights, bias) in enumerate(arrays):
-        numbers[f"w{index}"], numbers[f"b{index}"] = weights.astype(np.float32), bias.astype(np.float32)
+    for net, arrays in enumerate(nets):
+        for index, (weights, bias) in enumerate(arrays):
+            numbers[f"n{net}_w{index}"], numbers[f"n{net}_b{index}"] = weights.astype(np.float32), bias.astype(np.float32)
     np.savez(path, **numbers)
 
 

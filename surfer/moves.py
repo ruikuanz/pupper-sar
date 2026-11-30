@@ -57,6 +57,18 @@ JUMP_RECOVER_S = 0.30
 SQUAT_SETTLE_S = 0.10
 SQUAT_RECOVER_S = 0.20
 
+# --- keeping its heading (the IMU) --------------------------------------------
+# The walking controller holds a heading of its own, but only while it is told
+# to walk: during a jump Pupper stands still, the hold lets go, and on landing
+# it captures whatever way Pupper now faces. A jump can land it 15 degrees
+# turned. So Pupper remembers the heading it started the game with and turns
+# back to it while running in place or shuffling. Inside the deadband it sends
+# no turn, and the controller's own hold takes over from there.
+HEADING_KP = 1.5           # deg/s of turn per degree off the starting heading
+HEADING_DEADBAND_DEG = 4.0
+HEADING_MIN_DEG_S = 8.0    # the controller treats a turn under 0.1 rad/s (5.7 deg/s) as no turn
+HEADING_MAX_DEG_S = 30.0
+
 # --- holding the spot with the camera (off unless --hold) ----------------------
 # When Pupper sees the game's frame it knows where it stands (screen_finder.py).
 # Then a shuffle ends where the lane really is, not after a fixed time, and
@@ -110,6 +122,7 @@ class Surfer:
         self.direction = 0        # shuffle: +1 left, -1 right
         self.came_from = 1        # shuffle: the lane it left
         self.home: Position | None = None  # where the centre lane is (set when a game starts)
+        self.heading: float | None = None  # IMU heading at the start of the game (degrees)
 
     # -------------------------------------------------------------- timing
     def timing(self) -> Timing:
@@ -124,6 +137,7 @@ class Surfer:
     def start(self, now: float) -> None:
         """Begin a game: this spot is the centre lane."""
         self.state, self.since, self.lane, self.home = State.RUN, now, 1, None
+        self.heading = None   # taken on the first tick, from the IMU
 
     def stop(self) -> None:
         """Stand still. (One zero command: after that, IDLE says nothing.)"""
@@ -182,6 +196,19 @@ class Surfer:
         wz = clamp(KP_YAW * facing, YAW_MAX_DEG_S) if abs(facing) > YAW_DEADBAND_DEG else 0.0
         return vx, vy, wz
 
+    def turn_back(self) -> float:
+        """wz (deg/s) that turns Pupper back to the heading it started the game with, from the IMU."""
+        yaw = self.robot.yaw_deg()
+        if yaw is None:
+            return 0.0
+        if self.heading is None:
+            self.heading = yaw
+        error = self.heading - yaw          # + : turned clockwise, so turn left (+wz)
+        if abs(error) <= HEADING_DEADBAND_DEG:
+            return 0.0
+        wz = clamp(HEADING_KP * error, HEADING_MAX_DEG_S)
+        return wz if abs(wz) >= HEADING_MIN_DEG_S else (HEADING_MIN_DEG_S if wz > 0 else -HEADING_MIN_DEG_S)
+
     def tick(self, now: float, position: Position | None = None) -> None:
         """Run 20 times a second: send this moment's speed command."""
         if self.state == State.IDLE:
@@ -189,10 +216,13 @@ class Surfer:
         elapsed = now - self.since
         vx = vy = wz = 0.0
         steer = self.steer(position)
+        # Without the camera's view of the screen, the IMU keeps Pupper facing the way it started.
+        turn = self.turn_back() if steer is None and self.state in (State.RUN, State.SHUFFLE) else 0.0
 
         if self.state == State.RUN:
             # Left, right, left, right: stepping without going anywhere.
             vy = RUN_VY if int(elapsed / RUN_SWITCH_S) % 2 == 0 else -RUN_VY
+            wz = turn
             if steer and any(steer):
                 vx, vy, wz = steer
 
@@ -205,6 +235,7 @@ class Surfer:
                     self.state, self.since = State.RUN, now
             else:
                 vy = self.direction * SHUFFLE_VY
+                wz = turn
                 if elapsed >= SHUFFLE_S:
                     self.state, self.since = State.RUN, now
                     vy = 0.0

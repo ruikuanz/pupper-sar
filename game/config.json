@@ -20,8 +20,21 @@
   },
 
   "presets": {
-    "pupper": { "label": "Pupper pace", "speed": 8.0, "ramp": 0.0, "max_speed": 8.0, "row_gap_s": 3.0, "warmup_s": 4.0 },
-    "arcade": { "label": "Arcade", "speed": 11.0, "ramp": 0.1, "max_speed": 22.0, "row_gap_s": 1.7, "warmup_s": 3.0 }
+    "easy": {
+      "label": "Easy", "speed": 6.5, "ramp": 0.0, "max_speed": 6.5, "row_gap_s": 3.6, "warmup_s": 4.5,
+      "human": { "idle": "stand", "squat": "squat", "jump": "jump" },
+      "about": "Slow course. Stand still to keep running; squat and jump as usual."
+    },
+    "medium": {
+      "label": "Medium", "speed": 8.0, "ramp": 0.0, "max_speed": 8.0, "row_gap_s": 3.0, "warmup_s": 4.0,
+      "human": { "idle": "jog", "squat": "squat", "jump": "jump" },
+      "about": "Pupper's own pace. Jog on the spot to keep running: stand still and you stumble."
+    },
+    "hard": {
+      "label": "Hard", "speed": 10.0, "ramp": 0.02, "max_speed": 12.0, "row_gap_s": 2.4, "warmup_s": 4.0,
+      "human": { "idle": "jog", "squat": "pushup", "jump": "star" },
+      "about": "Fast course that keeps speeding up. Jog on the spot; a push-up rolls, a star jump jumps."
+    }
   },
 
   "timing": {

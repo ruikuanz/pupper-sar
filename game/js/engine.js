@@ -203,6 +203,17 @@ export class Player {
     return clamp01(Math.min(p, 1 - p) / 0.15);
   }
 
+  // A crash that is not an obstacle's doing: a person who stopped jogging on a
+  // level that asks for it. Same cost as hitting something. Returns the event, or null.
+  stumble(t) {
+    if (!this.alive || t < this.invulnerableUntil) return null;
+    this.crashes += 1;
+    this.invulnerableUntil = t + this.timing.invulnerable_s;
+    if (!this.endless) this.lives -= 1;
+    if (this.lives <= 0) this.alive = false;
+    return { type: "crash", cell: "stumble", lane: this.occupiedLane() };
+  }
+
   occupiedLane() {
     return Math.max(0, Math.min(2, Math.round(this.x)));
   }
@@ -254,7 +265,7 @@ export class Player {
 }
 
 export class Game {
-  constructor(config, { seed = 1, preset = "pupper" } = {}) {
+  constructor(config, { seed = 1, preset = "medium" } = {}) {
     this.config = config;
     this.newCourse(seed, preset);
     this.state = "ready"; // ready -> countdown -> running -> over

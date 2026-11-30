@@ -268,11 +268,17 @@ def green_part(hsv: np.ndarray, box: tuple[int, int, int, int]) -> float:
 
 
 def in_a_run(hsv: np.ndarray) -> bool:
-    """During a run the pause button is top left and the score, white on black, top right."""
+    """During a run the pause button is top left, and top right the score (white digits) with the
+    coin count under it (a gold coin). The boxes behind the score and the coins are see-through:
+    in a bright city they are not dark, so the digits and the coin are what is looked for. The
+    menu has a blue button and white icons in the same places, but no coin."""
     pause = hsv[8:36, 8:36].reshape(-1, 3)
     blue = ((pause[:, 0] > 95) & (pause[:, 0] < 115) & (pause[:, 1] > 120) & (pause[:, 2] > 150)).mean()
-    score = hsv[9:25, 575:632, 2]
-    return bool(blue > 0.5 and (score < 80).mean() > 0.45)
+    score = hsv[9:25, 575:632]
+    digits = ((score[..., 1] < 60) & (score[..., 2] > 200)).mean()
+    coin = hsv[51:65, 617:631]
+    gold = ((coin[..., 0] >= 8) & (coin[..., 0] <= 32) & (coin[..., 1] > 120) & (coin[..., 2] > 170)).mean()
+    return bool(blue > 0.5 and digits > 0.15 and gold > 0.3)
 
 
 def screen(view_bgr: np.ndarray) -> str:

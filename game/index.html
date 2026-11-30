@@ -12,12 +12,13 @@
     <div class="controls">
       <button id="start" class="primary">Start <kbd>Space</kbd></button>
       <button id="stop">Stop <kbd>Esc</kbd></button>
-      <label>Pace
+      <label>Level
         <select id="preset"></select>
       </label>
       <label>Seed <input id="seed" type="number" value="1" min="1" max="99999"></label>
       <label><input id="endless" type="checkbox"> Endless lives</label>
       <label><input id="focus" type="checkbox"> Big Pupper view <kbd>F</kbd></label>
+      <label><input id="sound" type="checkbox" checked> Sound <kbd>M</kbd></label>
     </div>
   </header>
 
@@ -53,7 +54,7 @@
           <video id="webcam" playsinline muted></video>
           <canvas id="skeleton"></canvas>
         </div>
-        <p class="detail">Step left or right to change lane, jump, squat. Jogging on the spot is the "do nothing" move.</p>
+        <p id="level-rules" class="detail">Step left or right to change lane, jump, squat.</p>
       </div>
     </aside>
   </main>

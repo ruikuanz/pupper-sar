@@ -261,7 +261,7 @@ class Row:
 class RowTracker:
     """Follows rows over time, and measures how fast the track is coming."""
 
-    def __init__(self, nominal_speed: float = CONFIG["presets"]["pupper"]["speed"]):
+    def __init__(self, nominal_speed: float = CONFIG["presets"]["medium"]["speed"]):
         self.nominal_speed = nominal_speed
         self.rows: list[Row] = []
         self.last_time: float | None = None

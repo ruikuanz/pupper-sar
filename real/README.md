@@ -127,8 +127,21 @@ to look for, show examples. The examples are you, playing the left window.
    ```
 
    It writes `real/model.npz` and prints, for runs it kept aside, how many of
-   your moves the model also made and how many extra ones it made.
-3. **Play.** Give the server the model:
+   your moves the model also made and how many extra ones it made. It trains
+   three networks and averages them (about 7 minutes on an M-series Mac for
+   half an hour of play); `--nets 1` is three times faster for a quick look.
+3. **Measure.** Close `play.py`, then let the model play ten runs on its own
+   in a Chrome without a window and see how long it lasts:
+
+   ```bash
+   python3 real/evaluate.py
+   ```
+
+   It prints game seconds per run and a median, and saves the last seconds of
+   each run under `real/evaluation/` with the model's bars drawn on, so you can
+   see what killed it. Runs vary a lot (the track is random): compare models
+   by the median of ten or more runs, not by one round in the sim.
+4. **Play.** Give the server the model:
 
    ```bash
    python3 surfer/server.py --sim --game real --model real/model.npz
@@ -150,10 +163,58 @@ chain works on the real game's pictures. It says nothing about how well Pupper
 will play after learning from a good player with twenty times the material:
 that is the measurement still to make, and it needs your recording.
 
+### Making it play better
+
+Measured on 2026-11-18 with your 37 recorded runs (34 game minutes,
+1,300 key presses), median game seconds survived over 9 to 20 runs each, at
+0.35 speed:
+
+| Model | Median | Notes |
+| --- | --- | --- |
+| first model (whole picture at 160 x 90) | 4.6 | 6.7 with `--threshold 0.7` |
+| track crop at 224 x 132 | 5.4 | wrong jumps on runs kept aside 9 -> 3, wrong squats 9 -> 2 |
+| crop + run starts weighted 5x | 8.1 | one run of 113 s |
+| crop + starts + 3 networks averaged (now the default) | 13.2 | 14 runs, best 33 s; 3.3 ms a picture on the laptop |
+| the same model again, 2026-11-19 | 6.3 | 20 runs, mean 8.8, best 26 s |
+| tried: last 3 game s of each run left out, not 1 | 7.9 | 20 runs, mean 8.8, best 26 s; measured the same day as the row above |
+
+The same model measured 13.2 one day and 6.3 the next: runs vary that much.
+Trust only a difference that shows up again when you measure again, over
+20 runs or more.
+
+**When the game changes city, a model trained on the old one is blind.** On
+2026-11-29 the game had moved on from the city of all the recordings above
+to new ones (an underwater tunnel, a neon city). The same model: median 1.0
+game s over 20 runs, pressing nothing in most of them; the colour rules
+(`evaluate.py --colour`): 1.2. Record in the new city and train again.
+
+What the evaluation pictures showed: most runs end in the first five seconds,
+and the ones that get past that last 20 s to 2 min. The killers are specific
+obstacles met at the start, above all a cart with a red-and-white striped
+awning between two trains: you steered round it, the model squats into it.
+In 37 recorded runs it saw that cart only a few times.
+
+So the model is short of examples, not of cleverness. In order of what will
+help most:
+
+1. **Record many run starts.** Play the first 10 to 20 seconds of a run
+   cleanly, then crash on purpose or keep going; every run is a fresh start
+   with a random track. Fifty short runs teach starts better than five long
+   ones. Short runs are fine: every run is saved on its own (two game seconds
+   at least).
+2. **Record more of everything.** An hour is the aim; you have half of that.
+3. **Play cleanly and the same way every time.** Dodge early, do not chase
+   coins into trains, do not change lanes for no reason: every lane change you
+   make is one it learns to make, and every extra lane change is a chance to
+   hit something. Steady speed: about 0.35 to 0.55.
+4. **Retrain and measure** after each sitting (`train.py`, then
+   `evaluate.py`). Keep the model that measures best; `--out` writes a model
+   under another name so you can compare.
+
 What it learns is "press what this person pressed when the picture looked like
 this". So play the way you want Pupper to play: dodge early, do not chase
-coins into trains. The last second before every crash is left out of the
-lessons. When the game changes city, record a little more and train again.
+coins into trains. The last game second before every crash (3 seconds on
+screen at speed 0.35) is left out of the lessons. When the game changes city, record a little more and train again.
 
 ## How it works
 
@@ -162,6 +223,7 @@ lessons. When the game changes city, record a little more and train again.
 | `real/play.py` | Laptop. Opens the three windows, sends keys to the two games, sends Pupper's picture to the server, shows the strip, slows the games, records the person. |
 | `real/clock.js` | The slow-motion clock (and the report of which arrow keys were pressed, for the recorder). |
 | `real/train.py` | Laptop. Recordings -> `real/model.npz`. Needs PyTorch. |
+| `real/evaluate.py` | Laptop. Lets a model play the real game headless and reports how long it survives. |
 | `game/real.html`, `game/js/real_panel.js` | The strip. The webcam reader is `game/js/pose_moves.js`, unchanged. |
 | `surfer/server.py --game real` | Pupper (or `--sim`). Same server, same safety; the eyes and the decisions are swapped. |
 | `surfer/real_perception.py` | One picture -> the striped boards ahead, and how far each lane is open. |

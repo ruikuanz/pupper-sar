@@ -76,9 +76,13 @@ SHIFT_PX = 4               # each batch is slid sideways by up to this much, so 
 BRIGHTNESS = 0.2           # ... and made up to this much brighter or darker
 TINT = 0.1                 # ... with each colour up to this much stronger or weaker (the city's colours change)
 KEEP_ASIDE_EVERY = 5       # one run in this many is kept for scoring
+NETS = 3                   # networks per model file, from different random starts; their answers are averaged
+START_S = 8.0              # the first seconds of every run ...
+START_WEIGHT = 5.0         # ... are shown this many times more often. A recording has one start per run but
+                           # Pupper meets a start every run, and most of its runs ended in the first seconds
 # --- scoring ----------------------------------------------------------------------
 MATCH_S = 0.25             # the model's press counts as the person's if it is the same key within this
-THRESHOLDS = np.arange(0.30, 0.91, 0.05)
+THRESHOLDS = np.concatenate([np.arange(0.30, 0.90, 0.05), np.arange(0.90, 0.995, 0.01)])   # finer near the top, where a confident model ends up
 
 
 @dataclass
@@ -158,6 +162,7 @@ class Examples:
         self.earlier = torch.from_numpy(np.concatenate([run.earlier + start for run, start in zip(runs, starts)]))
         self.labels = torch.from_numpy(np.concatenate([run.labels for run in runs]))
         self.counted = np.flatnonzero(np.concatenate([run.counted for run in runs]))
+        self.start = np.concatenate([run.times for run in runs])[self.counted] < START_S
         self.device = device
 
     def batch(self, indices: np.ndarray, vary: bool) -> tuple:
@@ -177,6 +182,17 @@ class Examples:
             if shift:
                 x = torch.roll(x, shift, dims=3)
         return x, y
+
+
+class Average(nn.Module if nn else object):
+    """Several networks as one: the average of their answers (what real_learned.Net does with numpy)."""
+
+    def __init__(self, nets: list) -> None:
+        super().__init__()
+        self.nets = nn.ModuleList(nets)
+
+    def forward(self, x):
+        return torch.log(torch.stack([torch.softmax(net(x), dim=1) for net in self.nets]).mean(0))
 
 
 def likely(net, run: Run, device) -> np.ndarray:
@@ -239,14 +255,46 @@ def main() -> None:
     parser.add_argument("recordings", nargs="*", type=Path, default=[RECORDINGS_DIR], help="folders of recordings (default: real/recordings)")
     parser.add_argument("--out", type=Path, default=MODEL_FILE, help="the model file to write (default: real/model.npz)")
     parser.add_argument("--epochs", type=int, default=EPOCHS)
+    parser.add_argument("--nets", type=int, default=NETS, help="networks to average (default: %(default)s; 1 is three times faster)")
     args = parser.parse_args()
     if torch is None:
         raise SystemExit("Training needs PyTorch: pip install -r real/requirements-train.txt")
 
-    teach(args.recordings, args.out, args.epochs)
+    teach(args.recordings, args.out, args.epochs, args.nets)
 
 
-def teach(recordings: list[Path], out: Path, epochs: int = EPOCHS) -> dict:
+def fit(examples: Examples, counts: np.ndarray, epochs: int, seed: int, device, aside: list, tag: str):
+    """One network, trained from random start number `seed`."""
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    net = build().to(device)
+    # Moves are rare next to "none": show them more often, but not so often that the network cries wolf.
+    labels = examples.labels.numpy()[examples.counted]
+    weight = (len(labels) / np.maximum(counts, 1)) ** 0.5
+    chance = weight[labels] * np.where(examples.start, START_WEIGHT, 1.0)
+    chance /= chance.sum()
+    steps = max(len(labels) // BATCH, STEPS_MIN)
+    optimiser = torch.optim.AdamW(net.parameters(), lr=RATE, weight_decay=1e-4)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, max_lr=RATE, total_steps=epochs * steps)
+    for epoch in range(epochs):
+        net.train()
+        total = 0.0
+        for _ in range(steps):
+            x, y = examples.batch(np.sort(examples.counted[np.random.choice(len(labels), BATCH, p=chance)]), vary=True)
+            loss = nn.functional.cross_entropy(net(x), y)
+            optimiser.zero_grad()
+            loss.backward()
+            optimiser.step()
+            schedule.step()
+            total += loss.item()
+        if epoch == epochs - 1 or (epoch + 1) % 5 == 0:
+            threshold, result = score(net, aside, device)
+            print(f"{tag}epoch {epoch + 1:2d}/{epochs}  loss {total / steps:.3f}  kept-aside runs: made {result['made']}, "
+                  f"missed {result['missed']}, extra {result['extra']} (threshold {threshold:.2f})", flush=True)
+    return net
+
+
+def teach(recordings: list[Path], out: Path, epochs: int = EPOCHS, nets: int = NETS) -> dict:
     """Recordings -> a model file. Returns its score on the kept-aside runs."""
     started = time.time()
     runs = load(recordings)
@@ -267,33 +315,15 @@ def teach(recordings: list[Path], out: Path, epochs: int = EPOCHS) -> dict:
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu")
     examples = Examples(taught, device)
-    torch.manual_seed(0)
-    np.random.seed(0)
-    net = build().to(device)
-    # Moves are rare next to "none": show them more often, but not so often that the network cries wolf.
-    labels = examples.labels.numpy()[examples.counted]
-    weight = (len(labels) / np.maximum(counts, 1)) ** 0.5
-    chance = weight[labels] / weight[labels].sum()
-    steps = max(len(labels) // BATCH, STEPS_MIN)
-    optimiser = torch.optim.AdamW(net.parameters(), lr=RATE, weight_decay=1e-4)
-    schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, max_lr=RATE, total_steps=epochs * steps)
-    for epoch in range(epochs):
-        net.train()
-        total = 0.0
-        for _ in range(steps):
-            x, y = examples.batch(np.sort(examples.counted[np.random.choice(len(labels), BATCH, p=chance)]), vary=True)
-            loss = nn.functional.cross_entropy(net(x), y)
-            optimiser.zero_grad()
-            loss.backward()
-            optimiser.step()
-            schedule.step()
-            total += loss.item()
-        threshold, result = score(net, aside, device)
-        print(f"epoch {epoch + 1:2d}/{epochs}  loss {total / steps:.3f}  kept-aside runs: made {result['made']}, "
-              f"missed {result['missed']}, extra {result['extra']} (threshold {threshold:.2f})", flush=True)
+    trained = []
+    for seed in range(nets):
+        trained.append(fit(examples, counts, epochs, seed, device, aside, f"network {seed + 1}/{nets}: " if nets > 1 else ""))
+    net = Average(trained).to(device) if nets > 1 else trained[0]
 
     threshold, result = score(net, aside, device)
-    L.save(out, export(net), {
+    if nets > 1:
+        print(f"the {nets} networks averaged: made {result['made']}, missed {result['missed']}, extra {result['extra']}")
+    L.save(out, [export(one) for one in trained], {
         "threshold": threshold, "runs": len(runs), "game_minutes": round(minutes, 1), "score": result,
         "scored_on_taught_runs": aside is taught, "trained": time.strftime("%Y-%m-%d %H:%M")})
     # The file must give the same answers through numpy (what Pupper runs) as through PyTorch.
@@ -304,7 +334,7 @@ def teach(recordings: list[Path], out: Path, epochs: int = EPOCHS) -> dict:
     print(f"\nwrote {out} in {time.time() - started:.0f} s (numpy and PyTorch agree to {difference:.1e})")
     print(f"on the kept-aside runs it made {result['made']} of the person's {person} moves, and {result['extra']} extra "
           f"({result['extra_per_game_minute']} per game minute), pressing when a move is at least {threshold:.2f} likely")
-    print(f"next: python3 surfer/server.py --sim --game real --model {out}")
+    print(f"next: python3 real/evaluate.py {out}   (how long it survives)  or  python3 surfer/server.py --sim --game real --model {out}")
     return {**result, "threshold": threshold, "agreement": difference}
 
 

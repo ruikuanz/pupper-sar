@@ -27,7 +27,7 @@ const option = (name, fallback) => {
 };
 const SECONDS = Number(option("seconds", 60));
 const SEED = Number(option("seed", 1));
-const PRESET = option("preset", "pupper");
+const PRESET = option("preset", "medium");
 const SAVE = option("save", null);
 const PORT = Number(option("port", 8771));
 const PYTHON = option("python", join(ROOT, ".venv/bin/python"));

@@ -7,6 +7,7 @@ Both have the same few methods, which is all moves.py and server.py use:
     robot.send_speed(vx, vy, wz_deg)  one speed command (+vy left, +wz counter-clockwise)
     robot.play_reference(name)        send the "jump" or "squat" table to the walking policy
     robot.reference_seconds(name)     how long that table plays
+    robot.yaw_deg()                   heading from the IMU (degrees, counter-clockwise +), or None
     robot.frame()                     the newest camera picture (BGR), or None
     robot.problem()                   why it can't play right now ("" if it can)
 
@@ -68,6 +69,7 @@ class SimRobot:
         self.references: list[tuple[float, str]] = []                # (time, name)
         self.seconds = {name: load_reference(path)[0] for name, path in REFERENCES.items()}
         self._last = None
+        self.yaw: float | None = None   # no IMU; the tests set this to try the heading hold
 
     async def stand_up(self) -> tuple[bool, str]:
         await asyncio.sleep(SIM_STAND_S)
@@ -92,6 +94,9 @@ class SimRobot:
 
     def reference_seconds(self, name: str) -> float:
         return self.seconds[name]
+
+    def yaw_deg(self) -> float | None:
+        return self.yaw
 
     def frame(self) -> np.ndarray | None:
         return None  # no camera: the laptop streams the game view instead
@@ -132,6 +137,9 @@ class RealRobot:
 
     def reference_seconds(self, name: str) -> float:
         return self.seconds[name]
+
+    def yaw_deg(self) -> float | None:
+        return self.pupper.yaw_deg()   # the IMU, unwrapped
 
     def frame(self) -> np.ndarray | None:
         jpeg = self.pupper.camera_jpeg()  # /camera/image_raw/compressed

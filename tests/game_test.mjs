@@ -25,14 +25,14 @@ function check(name, ok, got, want) {
 // ------------------------------------------------------------------ the course
 console.log("the course");
 {
-  const a = new Course(7, config.presets.pupper), b = new Course(7, config.presets.pupper), c = new Course(8, config.presets.pupper);
+  const a = new Course(7, config.presets.medium), b = new Course(7, config.presets.medium), c = new Course(8, config.presets.medium);
   const rows = (course) => JSON.stringify(Array.from({ length: 40 }, (_, i) => course.row(i).cells));
   check("the same seed gives the same course (the two views are replicas)", rows(a) === rows(b), "different", "same");
   check("another seed gives another course", rows(a) !== rows(c), "same", "different");
 
   let unfair = null, kinds = new Set();
   for (let seed = 1; seed <= 30 && !unfair; seed++) {
-    const course = new Course(seed, config.presets.pupper);
+    const course = new Course(seed, config.presets.medium);
     for (let i = 0; i < 200; i++) {
       const row = course.row(i);
       row.cells.forEach((cell) => kinds.add(cell));
@@ -52,7 +52,7 @@ console.log("the rules");
 {
   // Play one player through the intro with moves made at chosen times.
   const play = (script, seconds = 16) => {
-    const game = new Game(config, { seed: 1, preset: "pupper" });
+    const game = new Game(config, { seed: 1, preset: "medium" });
     game.human.endless = true;
     game.start();
     const events = [];
@@ -91,14 +91,23 @@ console.log("the rules");
 console.log("body pose -> moves");
 {
   // A stick figure: shoulders and hips, in the camera's (unmirrored) picture.
-  const body = ({ x = 0.5, up = 0, crouch = 0 } = {}) => {
+  // Also knees (knee: "left" or "right" is raised), wrists (arms: "up") and ankles (wide).
+  const body = ({ x = 0.5, up = 0, crouch = 0, knee = null, arms = "down", wide = false, hips = true } = {}) => {
     const lm = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
     const shoulderY = 0.35 - up + crouch, hipY = 0.6 - up + 0.3 * crouch;
+    const v = (px, py, visibility = 0.99) => ({ x: px, y: py, visibility });
     // The person's LEFT shoulder (11) is on the picture's right.
-    lm[11] = { x: x + 0.08, y: shoulderY, visibility: 0.99 };
-    lm[12] = { x: x - 0.08, y: shoulderY, visibility: 0.99 };
-    lm[23] = { x: x + 0.06, y: hipY, visibility: 0.99 };
-    lm[24] = { x: x - 0.06, y: hipY, visibility: 0.99 };
+    lm[11] = v(x + 0.08, shoulderY);
+    lm[12] = v(x - 0.08, shoulderY);
+    lm[23] = v(x + 0.06, hipY, hips ? 0.99 : 0.1);
+    lm[24] = v(x - 0.06, hipY, hips ? 0.99 : 0.1);
+    lm[25] = v(x + 0.06, hipY + 0.2 - (knee === "left" ? 0.07 : 0));
+    lm[26] = v(x - 0.06, hipY + 0.2 - (knee === "right" ? 0.07 : 0));
+    lm[27] = v(x + (wide ? 0.2 : 0.05), hipY + 0.4);
+    lm[28] = v(x - (wide ? 0.2 : 0.05), hipY + 0.4);
+    const wristY = arms === "up" ? shoulderY - 0.15 : hipY;
+    lm[15] = v(x + 0.12, wristY);
+    lm[16] = v(x - 0.12, wristY);
     return lm;
   };
   const calibrated = () => {
@@ -107,7 +116,11 @@ console.log("body pose -> moves");
     for (let t = 0; t <= 1.6; t += 1 / 30) pose.update(body(), t);
     return pose;
   };
-  const feed = (pose, frames) => frames.flatMap((f, i) => pose.update(body(f), 2 + i / 30));
+  // Frames 1/30 s apart; the clock carries on from one feed to the next.
+  const feed = (pose, frames) => frames.flatMap((f) => {
+    pose.clock = (pose.clock ?? 2) + 1 / 30;
+    return pose.update(body(f), pose.clock);
+  });
 
   check("standing still after calibration: no moves", feed(calibrated(), Array(30).fill({})).length === 0, "moves", "none");
   // A step to the person's right moves them toward the picture's LEFT (smaller x).
@@ -129,6 +142,39 @@ console.log("body pose -> moves");
   const lm = body({ x: 0.3 });
   lm[23].visibility = 0.1;
   check("hips out of view: no moves rather than a guess", hidden.update(lm, 3).length === 0, "moves", "none");
+
+  // The levels' rules (config.json presets: human).
+  const ruled = (rules) => {
+    const pose = calibrated();
+    pose.setRules(rules);
+    return pose;
+  };
+  const jogFrames = (n) => Array.from({ length: n }, (_, i) => ({ knee: Math.floor(i / 5) % 2 ? "left" : "right" }));  // a step every 1/6 s
+  let pose = ruled({ idle: "jog" });
+  feed(pose, Array(30).fill({}));
+  check("medium: standing still is not jogging", !pose.jogging, pose.jogging, false);
+  pose = ruled({ idle: "jog" });
+  got = feed(pose, jogFrames(40));
+  check("medium: knees taking turns is jogging, and makes no moves", pose.jogging && got.length === 0, { jogging: pose.jogging, got }, { jogging: true, got: [] });
+  feed(pose, Array(45).fill({}));
+  check("medium: a second and a half after the jogging stops, it is not jogging any more", !pose.jogging, pose.jogging, false);
+  pose = ruled({ idle: "jog" });
+  got = feed(pose, [{ up: 0.07 }, { up: 0.07 }, {}, {}, { up: 0.07 }, {}]);
+  check("medium: jumping (both knees up together) is not jogging", !pose.jogging, pose.jogging, false);
+
+  const hard = { idle: "jog", squat: "pushup", jump: "star" };
+  got = feed(ruled(hard), [{ crouch: 0.05 }, { crouch: 0.12 }, { crouch: 0.12 }, { crouch: 0.05 }, {}]);
+  check("hard: an ordinary squat does nothing", got.length === 0, got, []);
+  got = feed(ruled(hard), [{ crouch: 0.15 }, { crouch: 0.3, hips: false }, { crouch: 0.4, hips: false }, { crouch: 0.4, hips: false }, { crouch: 0.2 }, {}]);
+  check("hard: down to the floor (hips hidden) is one push-up, which rolls", JSON.stringify(got) === '["squat"]', got, ["squat"]);
+  got = feed(ruled(hard), [{ up: 0.02 }, { up: 0.06 }, { up: 0.07 }, { up: 0.03 }, {}, {}]);
+  check("hard: an ordinary jump does nothing", got.length === 0, got, []);
+  got = feed(ruled(hard), [{ arms: "up" }, { arms: "up" }, {}]);
+  check("hard: hands up with the feet together is not a star jump", got.length === 0, got, []);
+  got = feed(ruled(hard), [{ up: 0.03, arms: "up", wide: true }, { up: 0.03, arms: "up", wide: true }, {}, {}, { arms: "up", wide: true }, {}]);
+  check("hard: hands up and feet wide is a star jump; two of them are two jumps", JSON.stringify(got) === '["jump","jump"]', got, ["jump", "jump"]);
+  got = feed(ruled({}), [{ crouch: 0.05 }, { crouch: 0.12 }, { crouch: 0.12 }, { crouch: 0.05 }, {}]);
+  check("easy: an ordinary squat still squats", JSON.stringify(got) === '["squat"]', got, ["squat"]);
 }
 
 console.log(`\n${count - failed} of ${count} checks passed${failed ? `; FAILED: ${failed}` : ""}`);

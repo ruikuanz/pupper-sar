@@ -16,7 +16,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : fallback);
 const config = JSON.parse(readFileSync(join(ROOT, "game/config.json"), "utf8"));
-const game = new Game(config, { seed: Number(option("seed", 1)), preset: option("preset", "pupper") });
+const game = new Game(config, { seed: Number(option("seed", 1)), preset: option("preset", "medium") });
 const from = Number(option("from", 0)), to = Number(option("to", 10)), fps = Number(option("fps", 15));
 const out = option("out", "frames");
 mkdirSync(out, { recursive: true });

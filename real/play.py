@@ -95,6 +95,7 @@ RECORD_MIN_RUN_S = 2.0                    # a run shorter than this (game s) is 
 # Where to click, as a fraction of the game's picture.
 CLICK_PLAY = (371 / 640, 327 / 360)       # the PLAY button of the score screen
 CLICK_MENU = (0.5, 0.55)                  # anywhere on the title screen starts a run
+CLICK_GAP_S = 1.0                         # never click a game twice within this (see GameWindow.click)
 
 
 class GameWindow:
@@ -112,6 +113,7 @@ class GameWindow:
         self.running = False              # is a run on screen?
         self.last_run_at = 0.0
         self.clock = 1.0                  # how fast this game's clock is running right now
+        self.clicked_at = 0.0
 
     async def open(self, bounds: dict) -> None:
         self.cdp = await self.page.context.new_cdp_session(self.page)
@@ -174,6 +176,11 @@ class GameWindow:
         return cv2.resize(picture, (real_perception.VIEW_W, real_perception.VIEW_H), interpolation=cv2.INTER_AREA)
 
     async def click(self, where: tuple[float, float]) -> None:
+        # Two clicks close together are a double tap, and in a run the game spends a hoverboard
+        # on a double tap (or, with none left, offers to sell one). So never two within a second.
+        if time.monotonic() - self.clicked_at < CLICK_GAP_S:
+            return
+        self.clicked_at = time.monotonic()
         await self.page.mouse.click(self.box["x"] + where[0] * self.box["width"], self.box["y"] + where[1] * self.box["height"])
 
     async def press(self, move: str) -> None:
@@ -216,6 +223,7 @@ class Recorder:
         self.now = 0.0               # game seconds, counted from the pictures
         self.seen_at: float | None = None
         self.clock = 1.0
+        self.run_clock = 1.0         # how fast the current run is being played
         self.started = 0.0           # game time when this run started
         self.saved_at = -1.0
         self.last_run_at = 0.0       # real time a run was last on screen
@@ -228,6 +236,8 @@ class Recorder:
         if self.seen_at is not None:
             self.now += (real_now - self.seen_at) * self.clock
         self.seen_at, self.clock = real_now, clock
+        if running and self.run is not None:
+            self.run_clock = clock
         if not self.on:
             self.close()
             return
@@ -259,6 +269,7 @@ class Recorder:
         self.run = self.session / f"run{number:02d}"
         self.run.mkdir(parents=True)
         self.started, self.saved_at, self.times, self.keys = self.now, -1.0, [], []
+        self.run_clock = self.clock
 
     def close(self) -> None:
         """The run is over: write its list of times and keys, or throw away a run too short to teach anything."""
@@ -271,7 +282,7 @@ class Recorder:
             return
         keys = [key for key in self.keys if key[0] <= seconds]
         (run / "run.json").write_text(json.dumps({
-            "size": list(RECORD_SIZE), "seconds": seconds, "clock": self.clock, "times": self.times, "keys": keys}))
+            "size": list(RECORD_SIZE), "seconds": seconds, "clock": self.run_clock, "times": self.times, "keys": keys}))
         self.kept_runs, self.kept_seconds, self.kept_keys = self.kept_runs + 1, self.kept_seconds + seconds, self.kept_keys + len(keys)
         log.info("recorded %s: %.1f game s, %d pictures, %d keys", run.name, seconds, len(self.times), len(keys))
 

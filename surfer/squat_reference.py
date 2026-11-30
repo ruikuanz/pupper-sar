@@ -1,25 +1,34 @@
 """Build the squat: a reference table the walking policy plays like its jump.
 
-    python3 surfer/squat_reference.py            # writes surfer/references/squat.json
-    python3 surfer/squat_reference.py --drop 0.04 --hold 0.5
+    python3 surfer/squat_reference.py               # writes surfer/references/squat.json
+    python3 surfer/squat_reference.py --depth 16    # deeper: further into the jump's wind-up
+    python3 surfer/squat_reference.py --ik --drop 0.045    # the old, kinematic squat
 
 Pupper jumps by feeding its running walking policy a table of joint angles
-(playback_s, active_s, cross_fade_s, then n rows of 12 angles) on
-/sar_walk/reference_trick; the policy follows it and keeps its balance. A
-squat is the same kind of table: ease down to a crouch, hold, ease back up.
+(playback_s, active_s, cross_fade_s, then n rows of 12 absolute angles) on
+/sar_walk/reference_trick. The controller hands the policy the table's offset
+from the default pose as one of its observations (pupper_gait_deploy,
+gait_reference.hpp); the policy decides what the legs do. A squat is the same
+kind of table: ease down to a crouch, hold, ease back up.
 
-The crouch is forward kinematics of each leg, and inverse
-kinematics that moves every foot straight up toward the body by DROP_M while
-keeping it under the same spot. Feet that don't slide are what keep the body
-level and in its lane.
+Which crouch matters. The policy does not copy the table: it acts on what it
+was trained to see, its gaits and its own jump. A crouch it has never seen is
+ignored. On the robot (2026-11-29), the kinematic crouch below (every foot
+4.5 cm straight up) made no visible squat at all. So the squat is now made of
+the jump's own first tenth of a second, the wind-up, where the body sinks
+before take-off: down along the jump's own rows to row DEPTH_ROW, held there,
+then back up the same rows in reverse. The way down is a motion the policy
+knows; holding and coming back up instead of jumping is the new part.
 
 .. warning::
-   The policy was TRAINED on its jump table, not on this one. The crouch is a
-   pose the policy has been through (the jump's wind-up goes much lower: the
-   feet come up about 10 cm there), but holding it is new to it. Test it the
-   way any new motion is tested: on the ground, clear space, a hand on the
-   e-stop, and start shallow (--drop 0.03). If the policy won't follow it, the
-   proper fix is to train a tracking policy on this motion.
+   The jump goes up from the bottom of that wind-up. Test the squat the way any
+   new motion is tested: on the ground, clear space, a hand on the e-stop. If
+   it jumps instead, use a shallower --depth (the wind-up starts slowly). If it
+   still won't squat, the proper fix is a tracking policy trained on a squat.
+
+The kinematic squat (--ik) is kept: forward kinematics of each leg, and
+inverse kinematics that moves every foot straight up toward the body by DROP_M
+while keeping it under the same spot.
 
 The leg geometry is the Pupper v3 MuJoCo model's (pupperv3-monorepo,
 pupper_v3_description/description/mujoco_xml/pupper_v3_complete.xml): each
@@ -35,7 +44,15 @@ from pathlib import Path
 import numpy as np
 
 OUT = Path(__file__).resolve().parent / "references" / "squat.json"
+JUMP = Path(__file__).resolve().parent.parent / "pupper" / "references" / "jump.json"
 
+# The squat from the jump's wind-up (the default).
+DEPTH_ROW = 12      # of the jump's 100 rows: 0.11 s into the jump, the body about 5.5 cm down
+DOWN_S = 0.25       # going down (the jump does it in 0.11 s)
+STAY_S = 0.30       # staying down
+UP_S = 0.25         # coming back up
+
+# The kinematic squat (--ik).
 DROP_M = 0.045      # how far the body comes down (the hips stand 14 cm above the feet)
 EASE_S = 0.25       # going down, and coming back up
 HOLD_S = 0.50       # staying down
@@ -126,8 +143,50 @@ def crouch_pose(drop: float) -> np.ndarray:
     return pose
 
 
-def build(drop: float = DROP_M, ease: float = EASE_S, hold: float = HOLD_S) -> dict:
-    """The reference: stand -> crouch (ease) -> stay (hold) -> stand (ease)."""
+def smoothstep(x: float) -> float:
+    x = min(max(x, 0.0), 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def build(depth: int = DEPTH_ROW, down: float = DOWN_S, stay: float = STAY_S, up: float = UP_S) -> dict:
+    """The squat from the jump's wind-up: down the jump's rows 0..depth, stay, back up them."""
+    jump = np.array(json.loads(JUMP.read_text())["table"])
+    if not 1 <= depth < len(jump) // 4:
+        raise ValueError(f"depth must be a row of the wind-up (1 to {len(jump) // 4 - 1})")
+    total = down + stay + up
+    table = []
+    for i in range(SAMPLES):
+        t = total * i / (SAMPLES - 1)
+        if t < down:
+            u = smoothstep(t / down)
+        elif t < down + stay:
+            u = 1.0
+        else:
+            u = 1.0 - smoothstep((t - down - stay) / up)
+        x = u * depth                       # a fractional row of the jump table
+        lo = int(np.floor(x))
+        hi = min(lo + 1, depth)
+        row = jump[lo] + (x - lo) * (jump[hi] - jump[lo])
+        table.append([round(float(a), 5) for a in row])
+    return {
+        "about": "A squat for the default walking policy: the jump's own wind-up (rows 0 to "
+                 f"{depth} of pupper/references/jump.json), held, and back. Absolute joint angles in the "
+                 "policy's joint order, played once through the jump slot. Built by surfer/squat_reference.py.",
+        "depth_row": depth,
+        "playback_s": total,
+        "active_s": total,
+        "cross_fade_s": CROSS_FADE_S,
+        "table": table,
+    }
+
+
+def body_height(row) -> float:
+    """How far the feet are below the body (m, the mean of the four), for one row of 12 angles."""
+    return -float(np.mean([foot_position(leg, row[3 * i:3 * i + 3])[2] for i, leg in enumerate(LEGS)]))
+
+
+def build_ik(drop: float = DROP_M, ease: float = EASE_S, hold: float = HOLD_S) -> dict:
+    """The kinematic reference: stand -> crouch (ease) -> stay (hold) -> stand (ease)."""
     total = 2 * ease + hold
     table = []
     for i in range(SAMPLES):
@@ -149,19 +208,22 @@ def build(drop: float = DROP_M, ease: float = EASE_S, hold: float = HOLD_S) -> d
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--drop", type=float, default=DROP_M, help="m the body comes down (default %(default)s)")
-    parser.add_argument("--ease", type=float, default=EASE_S, help="s going down, and coming up")
-    parser.add_argument("--hold", type=float, default=HOLD_S, help="s staying down")
+    parser.add_argument("--depth", type=int, default=DEPTH_ROW, help="row of the jump's wind-up to sink to (default %(default)s)")
+    parser.add_argument("--ik", action="store_true", help="the kinematic squat instead (--drop, --ease, --hold)")
+    parser.add_argument("--drop", type=float, default=DROP_M, help="--ik: m the body comes down (default %(default)s)")
+    parser.add_argument("--ease", type=float, default=EASE_S, help="--ik: s going down, and coming up")
+    parser.add_argument("--hold", type=float, default=HOLD_S, help="--ik: s staying down")
     args = parser.parse_args()
-    reference = build(args.drop, args.ease, args.hold)
+    reference = build_ik(args.drop, args.ease, args.hold) if args.ik else build(args.depth)
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(reference))
     low = np.array(reference["table"][SAMPLES // 2])
-    print(f"wrote {OUT}: {reference['playback_s']:.2f} s, body down {100 * args.drop:.1f} cm")
-    print("standing :", np.round(STANDING, 2).tolist())
+    first = np.array(reference["table"][0])
+    print(f"wrote {OUT}: {reference['playback_s']:.2f} s, body down {100 * (body_height(first) - body_height(low)):.1f} cm")
+    print("standing :", np.round(first, 2).tolist())
     print("crouched :", np.round(low, 2).tolist())
     for i, leg in enumerate(LEGS):
-        print(f"  {leg:8s} foot {np.round(foot_position(leg, STANDING[3 * i:3 * i + 3]), 3).tolist()}"
+        print(f"  {leg:8s} foot {np.round(foot_position(leg, first[3 * i:3 * i + 3]), 3).tolist()}"
               f" -> {np.round(foot_position(leg, low[3 * i:3 * i + 3]), 3).tolist()}")
 
 

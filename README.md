@@ -167,9 +167,15 @@ moves (that takes 4 seconds):
 - *Sidestep*: the same gait with a real sideways speed, for a fixed time.
 - *Jump*: a table of joint angles the policy was trained to follow. It plays
   the table once and keeps its own balance while doing it.
-- *Squat*: a table of the same kind that we build ourselves with forward and
-  inverse kinematics. Every foot moves 4.5 cm straight up toward the body and
-  back, staying under the same spot, so the body stays level and in its lane.
+- *Squat*: a table of the same kind, made from the jump's own wind-up
+  (`squat_reference.py`): down the jump's first rows until the body is about
+  5 cm lower, held, and back up. The policy only acts on references it was
+  trained on, so a crouch built from scratch with inverse kinematics (still
+  there as `--ik`) made no squat on the robot; the wind-up is a motion it knows.
+- *Heading*: the controller's own heading hold lets go while Pupper stands
+  still for a jump, so a jump could leave it turned. Pupper remembers its
+  heading from the IMU when the game starts and turns back to it while it runs
+  in place.
 
 **Two ways for Pupper to see** (`--source`):
 
@@ -308,6 +314,27 @@ vision reads it and decides, and moves come back with the timing of the real
 dog's. The left view is yours: arrow keys, or **Use webcam** (stand so your
 hips and shoulders are in view, press **Calibrate**, then step, jump and
 squat).
+
+**Levels** (the **Level** menu). The course gets faster, and the person's body
+has to work harder:
+
+| Level | Course | Keep running | Roll | Jump |
+| --- | --- | --- | --- | --- |
+| Easy | slow (6.5), a row every 3.6 s | stand still | squat | jump |
+| Medium | Pupper's pace (8), a row every 3 s | jog on the spot | squat | jump |
+| Hard | fast (10, speeding up to 12), a row every 2.4 s | jog on the spot | push-up | star jump |
+
+On Medium and Hard, a person on the webcam who stops jogging sees "KEEP
+JOGGING!", and after 2 seconds stumbles, which costs a life like hitting an
+obstacle. Jogging is the knees taking turns, so the knees must be in view.
+A push-up needs the floor in view (stand back, or put the laptop low). Keys
+never have to jog. Pupper plays every level with its usual five moves.
+
+The game has sound: an original background loop from the countdown to the end
+of the run, and a sound for every move, coin and crash, the human's from the
+left speaker and Pupper's from the right. All of it is made in the browser
+(`game/js/sound.js`); **Sound** (key `M`) switches it off, and
+[`game/sounds/`](game/sounds/README.md) takes your own files instead.
 
 **Echolocation.**
 

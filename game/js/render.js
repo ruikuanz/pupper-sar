@@ -35,6 +35,7 @@ export class ViewRenderer {
     this.ctx = canvas.getContext("2d");
     this.shake = 0;
     this.flashUntil = 0;
+    this.warning = null;   // a line of text for the player, e.g. "KEEP JOGGING"
     this.banner = null; // { text, until }
   }
 
@@ -316,6 +317,18 @@ export class ViewRenderer {
       ctx.textAlign = "center";
       ctx.font = "800 22px ui-monospace, Menlo, monospace";
       ctx.fillText(player.lastMove.toUpperCase(), W / 2, 62);
+    }
+
+    if (this.warning && game.state === "running" && player.alive) {
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "800 24px ui-monospace, Menlo, monospace";
+      const w = ctx.measureText(this.warning).width + 28;
+      ctx.fillStyle = "rgba(8,10,20,0.75)";
+      ctx.fillRect(W / 2 - w / 2, H * 0.24 - 20, w, 40);
+      ctx.fillStyle = pal.text;
+      ctx.fillText(this.warning, W / 2, H * 0.24);
+      ctx.textBaseline = "top";
     }
 
     let big = null, small = null;

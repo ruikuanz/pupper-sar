@@ -6,3 +6,5 @@ real/.chrome-profile/
 real/recordings/
 real/model.npz
 gemini/web/dist/
+real/evaluation/
+real/model-*.npz

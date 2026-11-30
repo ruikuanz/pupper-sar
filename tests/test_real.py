@@ -68,6 +68,9 @@ def picture(lane: int = 1, hud: bool = True) -> np.ndarray:
     if hud:
         cv2.rectangle(view, (6, 6), (38, 38), (200, 150, 40), -1)     # the pause button
         cv2.rectangle(view, (570, 6), (636, 28), (20, 20, 20), -1)    # the score
+        for x in range(578, 630, 9):
+            cv2.rectangle(view, (x, 10), (x + 5, 24), (255, 255, 255), -1)  # its digits
+        cv2.circle(view, (624, 58), 7, (0, 190, 250), -1)              # the gold coin under it
     return view
 
 
@@ -125,6 +128,12 @@ def test_reader() -> None:
     check("open track in all three lanes: nothing ahead", all(v is None for v in s.blocked_y.values()) and not s.boards, s.summary(), "open, no boards")
     check("the pause button and the score are there: a run is on", s.playing and R.screen(picture()) == "run", R.screen(picture()), "run")
     check("without them it is not a run (a menu)", not R.read(picture(hud=False)).playing and R.screen(picture(hud=False)) == "menu", R.screen(picture(hud=False)), "menu")
+    bright = picture()
+    bright[6:29, 570:637][bright[6:29, 570:637].min(axis=2) < 200] = (220, 90, 230)
+    check("a bright city showing through the score's box is still a run", R.screen(bright) == "run", R.screen(bright), "run")
+    menu = picture()
+    menu[50:66, 616:632] = GRASS
+    check("pause-like button and white top right but no coin (the menu): not a run", R.screen(menu) == "menu", R.screen(menu), "menu")
     score = picture(hud=False)
     x0, y0, x1, y1 = R.PLAY_BUTTON
     cv2.rectangle(score, (x0, y0), (x1, y1), (60, 200, 60), -1)
@@ -392,6 +401,19 @@ def test_learned(folder: Path) -> None:
           moves == ["left", None, None, "left"], moves, ["left", None, None, "left"])
     check("... and it keeps count of the lane (it cannot go further left than the left lane)", pilot.lane == 0, pilot.lane, 0)
     check("the threshold comes from the model file", pilot.threshold == 0.6, pilot.threshold, 0.6)
+
+    # A file with two networks: their answers are averaged.
+    nets = []
+    for favourite in ("left", "jump"):
+        one = [(np.zeros_like(w), np.zeros_like(b)) for w, b in
+               [(np.load(model_file(folder, favourite))[f"n0_{kind}{index}"], np.load(model_file(folder, favourite))[f"n0_b{index}"])
+                for index, kind in enumerate(["w"] * len(L.LAYERS))]]
+        one[-1][1][L.MOVES.index(favourite)] = 5.0
+        nets.append(one)
+    L.save(folder / "two.npz", nets, {"threshold": 0.6})
+    both = L.Net(folder / "two.npz")(L.pair(L.small(picture()), L.small(picture())))
+    check("two networks in one file: left from one, jump from the other, half each",
+          len(L.Net(folder / "two.npz").nets) == 2 and abs(both[1] - both[3]) < 1e-6 and both[1] > 0.45, both.round(3), "left = jump, about 0.5")
 
     # The older picture of the pair: the newest one that is at least GAP_S old.
     pilot = L.LearnedPilot(model_file(folder, "none"))

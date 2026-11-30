@@ -273,6 +273,29 @@ def test_moves() -> None:
     run_surfer(surfer, robot, clock, 0.3)
     check("stop: stands still and goes quiet", surfer.state == moves.State.IDLE and robot.commands == [], len(robot.commands), 0)
 
+    # Keeping the heading with the IMU.
+    robot, sent, clock = SimRobot(), [], Clock()
+    surfer = moves.Surfer(robot, sent.append)
+    robot.yaw = 30.0
+    surfer.start(clock.now)
+    run_surfer(surfer, robot, clock, 0.2)
+    check("heading: facing the way it started, no turn", all(c[3] == 0 for c in robot.commands), robot.commands[-1][1:], "wz = 0")
+    robot.yaw = 15.0                       # a jump left it 15 degrees clockwise
+    run_surfer(surfer, robot, clock, 0.1)
+    check("heading: turned 15 degrees clockwise -> turns back left (+wz), fast enough for the controller to act on",
+          robot.commands[-1][3] >= moves.HEADING_MIN_DEG_S and robot.commands[-1][2] != 0, robot.commands[-1][1:], "+wz, still running in place")
+    robot.yaw = 35.0
+    run_surfer(surfer, robot, clock, 0.1)
+    check("heading: turned 5 degrees the other way -> turns right (-wz) at least HEADING_MIN_DEG_S",
+          robot.commands[-1][3] <= -moves.HEADING_MIN_DEG_S, robot.commands[-1][1:], "-wz")
+    robot.yaw = 32.0
+    run_surfer(surfer, robot, clock, 0.1)
+    check("heading: within the deadband -> no turn (the controller's own hold takes over)", robot.commands[-1][3] == 0, robot.commands[-1][1:], "wz = 0")
+    robot.yaw = 10.0
+    surfer.begin("jump", clock.now)
+    run_surfer(surfer, robot, clock, 0.6)
+    check("heading: never turns during a jump", all(c[3] == 0 for c in robot.commands[-12:]), robot.commands[-1][1:], "wz = 0")
+
     # Holding the lane with the camera.
     robot, sent, clock = SimRobot(), [], Clock()
     surfer = moves.Surfer(robot, sent.append, hold=True)
@@ -294,8 +317,30 @@ def test_moves() -> None:
 
 
 def test_squat() -> None:
-    print("squat: the reference table")
+    print("squat: the reference table, from the jump's wind-up")
     ref = squat_reference.build()
+    table = np.array(ref["table"])
+    jump = np.array(json.loads(squat_reference.JUMP.read_text())["table"])
+    check("12 joint angles per row, inside the joint limits",
+          table.shape[1] == 12 and np.all(table >= squat_reference.JOINT_LOW) and np.all(table <= squat_reference.JOINT_HIGH),
+          table.shape, "(n, 12), in limits")
+    check("starts and ends where the jump starts", np.allclose(table[0], jump[0], atol=1e-4) and np.allclose(table[-1], jump[0], atol=1e-4),
+          np.round(table[0], 2).tolist(), np.round(jump[0], 2).tolist())
+    low = table[len(table) // 2]
+    check("in the middle it holds the jump's own row DEPTH_ROW", np.allclose(low, jump[squat_reference.DEPTH_ROW], atol=1e-4),
+          np.round(low, 2).tolist(), np.round(jump[squat_reference.DEPTH_ROW], 2).tolist())
+    sink = squat_reference.body_height(table[0]) - squat_reference.body_height(low)
+    check("... where the body is 4 to 7 cm lower", 0.04 <= sink <= 0.07, f"{100 * sink:.1f} cm", "4 to 7 cm")
+    step = np.abs(np.diff(table, axis=0)).max() / (ref["playback_s"] / (len(table) - 1))
+    check("no joint is asked to move faster than 5 rad/s", step < 5.0, f"{step:.1f} rad/s", "< 5")
+    seconds, data = load_reference(squat_reference.OUT)
+    check("the saved file is this squat, and the message the controller wants: 3 numbers, then n x 12",
+          (len(data) - 3) % 12 == 0 and data[0] == seconds >= data[1] and seconds + moves.SQUAT_RECOVER_S + moves.SQUAT_SETTLE_S >= 1.0
+          and np.allclose(np.array(data[3:]).reshape(-1, 12), table, atol=1e-4),
+          (len(data), data[:3]), "3 + n*12 values; playback >= active; the table above")
+
+    print("squat: the kinematic one (--ik)")
+    ref = squat_reference.build_ik()
     table = np.array(ref["table"])
     check("12 joint angles per row, inside the joint limits",
           table.shape[1] == 12 and np.all(table >= squat_reference.JOINT_LOW) and np.all(table <= squat_reference.JOINT_HIGH),
@@ -313,10 +358,6 @@ def test_squat() -> None:
     check("... and has not slid on the floor (under 1 mm)", max(slides) < 1e-3, f"{1000 * max(slides):.2f} mm", "< 1 mm")
     step = np.abs(np.diff(table, axis=0)).max() / (ref["playback_s"] / (len(table) - 1))
     check("no joint is asked to move faster than 5 rad/s", step < 5.0, f"{step:.1f} rad/s", "< 5")
-    seconds, data = load_reference(squat_reference.OUT)
-    check("the saved file is the message the controller wants: 3 numbers, then n x 12",
-          (len(data) - 3) % 12 == 0 and data[0] == seconds >= data[1] and seconds + moves.SQUAT_RECOVER_S + moves.SQUAT_SETTLE_S >= 1.0,
-          (len(data), data[:3]), "3 + n*12 values; playback >= active")
 
 
 # ------------------------------------------------------------------ camera

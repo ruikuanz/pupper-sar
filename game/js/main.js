@@ -5,18 +5,90 @@ import { Game } from "./engine.js";
 import { ViewRenderer } from "./render.js";
 import { RobotLink } from "./link.js";
 import { PoseCamera } from "./pose_camera.js";
+import { Sound } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
 const config = await (await fetch("config.json")).json();
 
-const game = new Game(config, { seed: 1, preset: "pupper" });
+const game = new Game(config, { seed: 1, preset: "medium" });
 const views = {
   pupper: new ViewRenderer($("pupper-view"), config, "pupper"),
   human: new ViewRenderer($("human-view"), config, "human"),
 };
 
+// ---------------------------------------------------------------- sound
+const sound = new Sound();
+try {
+  $("sound").checked = localStorage.getItem("laneHoundSound") !== "off";
+} catch {}
+sound.setOn($("sound").checked);
+$("sound").onchange = () => {
+  sound.unlock();
+  sound.setOn($("sound").checked);
+  try {
+    localStorage.setItem("laneHoundSound", $("sound").checked ? "on" : "off");
+  } catch {}
+};
+// Browsers allow sound only after the person clicks or presses a key.
+window.addEventListener("pointerdown", () => sound.unlock(), true);
+
+// Every move goes through here, so each accepted move makes its sound.
+function command(player, move, opts) {
+  const ok = player.command(move, game.t, opts);
+  if (ok && move !== "run" && (game.state === "running" || game.state === "countdown")) sound.move(player.name, move);
+  return ok;
+}
+
 for (const [key, preset] of Object.entries(config.presets)) {
   $("preset").add(new Option(preset.label, key));
+}
+$("preset").value = "medium";
+
+// ---------------------------------------------------------------- the level
+// The level sets the course's speed (config.json) and what the person's body
+// has to do (pose_moves.js rules). On a level that asks for jogging, a person
+// on the webcam who stands still for JOG_GRACE_S stumbles: it costs a life,
+// like hitting an obstacle. Keys never have to jog.
+const JOG_WARN_S = 0.6;
+const JOG_GRACE_S = 2.0;
+const BUSY_S = 1.2;      // after a move, this long before jogging is asked for again
+let idleSince = null;
+
+function level() {
+  return config.presets[$("preset").value];
+}
+
+function showLevel() {
+  const rules = level().human ?? {};
+  pose.moves.setRules(rules);
+  const say = { stand: "stand still", jog: "jog on the spot" };
+  const squat = { squat: "squat", pushup: "push-up" };
+  const jump = { jump: "jump", star: "star jump" };
+  $("level-rules").textContent =
+    `${level().label}: ${say[rules.idle] ?? "stand still"} to keep running, step to change lane, ` +
+    `${squat[rules.squat] ?? "squat"} to roll, ${jump[rules.jump] ?? "jump"} to jump.`;
+}
+
+function checkJogging(now) {
+  const rules = game.preset.human ?? {};
+  let warning = null;
+  const asked = rules.idle === "jog" && pose.running && pose.moves.ready && game.state === "running" && game.human.alive;
+  const busy = pose.moves.crouched || pose.moves.airborne || game.t - game.human.lastMoveAt < BUSY_S;
+  if (!asked || busy || pose.moves.jogging) {
+    idleSince = null;
+  } else {
+    idleSince ??= now;
+    if (!pose.moves.kneesVisible(now)) warning = "KNEES NOT IN VIEW";
+    else if (now - idleSince > JOG_WARN_S) warning = "KEEP JOGGING!";
+    if (now - idleSince > JOG_GRACE_S) {
+      if (game.human.stumble(game.t)) {
+        views.human.crash(now);
+        sound.crash("human");
+      }
+      idleSince = now;
+    }
+  }
+  views.human.warning = warning;
 }
 
 // ---------------------------------------------------------------- the robot
@@ -31,7 +103,7 @@ const link = new RobotLink({
   },
   // A move Pupper has just started. Its duration is how long the move takes
   // the real body, so the runner on screen moves as fast as the dog does.
-  onMove: (m) => game.pupper.command(m.move, game.t, { duration: m.duration }),
+  onMove: (m) => command(game.pupper, m.move, { duration: m.duration }),
   onReady: (m) => {
     if (!waitingForRobot) return;
     clearTimeout(waitingForRobot);
@@ -85,7 +157,9 @@ function streamFrame(now) {
 }
 
 // ---------------------------------------------------------------- the human
-const pose = new PoseCamera($("webcam"), $("skeleton"), (move) => game.human.command(move, game.t));
+const pose = new PoseCamera($("webcam"), $("skeleton"), (move) => command(game.human, move));
+showLevel();
+$("preset").onchange = showLevel;
 
 $("camera").onclick = async () => {
   if (pose.running) {
@@ -109,6 +183,9 @@ $("calibrate").onclick = () => pose.calibrate();
 
 // ---------------------------------------------------------------- controls
 function start() {
+  sound.unlock();
+  showLevel();
+  idleSince = null;
   const seed = Math.max(1, parseInt($("seed").value, 10) || 1);
   game.newCourse(seed, $("preset").value);
   game.pupper.endless = game.human.endless = $("endless").checked;
@@ -147,6 +224,7 @@ const HUMAN_KEYS = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "jump", Ar
 const PUPPER_KEYS = { KeyA: "left", KeyD: "right", KeyW: "jump", KeyS: "squat" };
 
 window.addEventListener("keydown", (event) => {
+  sound.unlock();
   if (event.target.matches("input, select")) return;
   if (event.code === "Space") {
     event.preventDefault();
@@ -156,12 +234,15 @@ window.addEventListener("keydown", (event) => {
   } else if (event.code === "KeyF") {
     $("focus").checked = !$("focus").checked;
     $("focus").onchange();
+  } else if (event.code === "KeyM") {
+    $("sound").checked = !$("sound").checked;
+    $("sound").onchange();
   } else if (HUMAN_KEYS[event.code]) {
     event.preventDefault();
-    if (!event.repeat) game.human.command(HUMAN_KEYS[event.code], game.t);
+    if (!event.repeat) command(game.human, HUMAN_KEYS[event.code]);
   } else if (PUPPER_KEYS[event.code] && !event.repeat) {
     // By hand, for trying the game without a robot. Ignored while Pupper plays.
-    if (!link.connected || robot.state !== "playing") game.pupper.command(PUPPER_KEYS[event.code], game.t);
+    if (!link.connected || robot.state !== "playing") command(game.pupper, PUPPER_KEYS[event.code]);
   }
 });
 
@@ -169,6 +250,26 @@ window.addEventListener("keydown", (event) => {
 let last = performance.now() / 1000;
 let lastStateAt = 0;
 let pupperWasAlive = true;
+let lastState = game.state;
+let lastCount = 0;
+
+// The music plays from the countdown to the end of the run; 3, 2, 1 beep.
+function soundtrack() {
+  const state = game.state;
+  if (state === "countdown") {
+    const count = Math.ceil(game.startsAt - game.t);
+    if (lastState !== "countdown") sound.startMusic();
+    if (count !== lastCount && count > 0) sound.countdown();
+    lastCount = count;
+  } else if (state === "running" && lastState === "countdown") {
+    sound.go();
+  } else if (state === "over" && (lastState === "running" || lastState === "countdown")) {
+    sound.stopMusic();
+    if (game.players.every((p) => !p.alive)) sound.over();
+  }
+  if (state !== "countdown") lastCount = 0;
+  lastState = state;
+}
 
 function frame() {
   const now = performance.now() / 1000;
@@ -176,11 +277,18 @@ function frame() {
   last = now;
 
   // A person who stays crouched keeps squatting.
-  if (pose.running && pose.moves.crouched && !game.human.squat) game.human.command("squat", game.t);
+  if (pose.running && pose.moves.crouched && !game.human.squat) command(game.human, "squat");
 
   for (const event of game.update(dt)) {
-    if (event.type === "crash") views[event.player].crash(now);
+    if (event.type === "crash") {
+      views[event.player].crash(now);
+      sound.crash(event.player);
+    } else if (event.type === "bolt") {
+      sound.bolt(event.player);
+    }
   }
+  soundtrack();
+  checkJogging(now);
   views.pupper.draw(game, game.pupper, now);
   views.human.draw(game, game.human, now);
   streamFrame(now);
@@ -203,4 +311,4 @@ function frame() {
 requestAnimationFrame(frame);
 
 // For tests and for poking around in the console.
-window.laneHound = { game, views, link, pose, config };
+window.laneHound = { game, views, link, pose, config, sound };
