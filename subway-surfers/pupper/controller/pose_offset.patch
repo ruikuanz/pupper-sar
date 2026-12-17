@@ -1,0 +1,168 @@
+diff --git a/src/neural_controller.cpp b/src/neural_controller.cpp
+index 1dc95fc..178c2b9 100644
+--- a/src/neural_controller.cpp
++++ b/src/neural_controller.cpp
+@@ -475,6 +475,20 @@ controller_interface::CallbackReturn NeuralController::on_activate(
+             });
+     RCLCPP_INFO(get_node()->get_logger(), "Accepting reference tricks on ~/reference_trick");
+   }
++  // Pose offsets: a small bend added on top of the policy's command (see update()).
++  rt_pose_offset_ptr_ =
++      realtime_tools::RealtimeBuffer<std::shared_ptr<std_msgs::msg::Float32MultiArray>>(nullptr);
++  last_pose_offset_ = nullptr;
++  pose_start_ = std::numeric_limits<double>::infinity();
++  if (params_.pose_offsets) {
++    pose_offset_subscriber_ =
++        get_node()->create_subscription<std_msgs::msg::Float32MultiArray>(
++            "~/pose_offset", rclcpp::SystemDefaultsQoS(),
++            [this](const std_msgs::msg::Float32MultiArray::SharedPtr msg) {
++              rt_pose_offset_ptr_.writeFromNonRT(msg);
++            });
++    RCLCPP_INFO(get_node()->get_logger(), "Accepting pose offsets on ~/pose_offset");
++  }
+   if (use_jump_slot_ || chord_client_) {
+     joy_subscriber_ = get_node()->create_subscription<sensor_msgs::msg::Joy>(
+         "/joy", rclcpp::SystemDefaultsQoS(),
+@@ -581,6 +595,8 @@ controller_interface::CallbackReturn NeuralController::on_deactivate(
+   joy_subscriber_.reset();
+   chord_client_.reset();
+   reference_trick_subscriber_.reset();
++  pose_offset_subscriber_.reset();
++  pose_start_ = std::numeric_limits<double>::infinity();
+   clip_subscriber_.reset();
+ 
+   // Clear command and state interfaces maps
+@@ -780,6 +796,40 @@ controller_interface::return_type NeuralController::update(const rclcpp::Time &t
+     slot_button_prev_ = trigger_pressed;
+   }
+ 
++  // A pose offset: start it now, unless one is still playing or the policy is
++  // still fading in. While it plays the policy is told to stand still.
++  {
++    auto pose = rt_pose_offset_ptr_.readFromRT();
++    if (pose && pose->get() && pose->get() != last_pose_offset_) {
++      last_pose_offset_ = pose->get();
++      const auto &d = pose->get()->data;
++      bool ok = d.size() == 3 + static_cast<std::size_t>(kActionSize);
++      for (std::size_t i = 0; ok && i < d.size(); i++) {
++        ok = std::isfinite(d[i]) && (i < 3 ? (d[i] >= 0.02f && d[i] <= 3.0f) : std::fabs(d[i]) <= 0.8f);
++      }
++      if (!ok) {
++        RCLCPP_WARN(get_node()->get_logger(),
++                    "pose offset ignored: expected down_s, hold_s, up_s (0.02..3 s) and %d offsets "
++                    "(|x| <= 0.8 rad), got %zu values", kActionSize, d.size());
++      } else if (fade_in_multiplier < 1.0f || pose_envelope(time_since_fade_in) > 0.0) {
++        RCLCPP_WARN(get_node()->get_logger(), "pose offset ignored: %s",
++                    fade_in_multiplier < 1.0f ? "policy still fading in" : "one is still playing");
++      } else {
++        pose_down_s_ = d[0];
++        pose_hold_s_ = d[1];
++        pose_up_s_ = d[2];
++        pose_offset_.assign(d.begin() + 3, d.end());
++        pose_start_ = time_since_fade_in;
++        RCLCPP_INFO(get_node()->get_logger(), "Pose offset: %.2f s down, %.2f s held, %.2f s up",
++                    pose_down_s_, pose_hold_s_, pose_up_s_);
++      }
++    }
++  }
++  const double pose_u = pose_envelope(time_since_fade_in);
++  if (pose_u > 0.0) {
++    cmd_vx = cmd_vy = cmd_yaw_raw = cmd_yaw = 0.0;
++  }
++
+   // If an emergency stop has been triggered, set all commands to 0, set damping, and return
+   // TODO: use deactivate instead?
+   if (estop_active_) {
+@@ -908,8 +958,9 @@ controller_interface::return_type NeuralController::update(const rclcpp::Time &t
+           RCLCPP_DEBUG(get_node()->get_logger(), "Attempting to read joint position for %s (index %d)", params_.joint_names.at(i).c_str(), i);
+           float joint_pos =
+               state_interfaces_map_.at(params_.joint_names.at(i)).at("position").get().get_value();
++          // A pose offset is hidden from the policy: it sees its legs where it put them.
+           observation_.at(obs_layout_.joint_pos_rel + i) =
+-              joint_pos - params_.default_joint_pos.at(i);
++              joint_pos - params_.default_joint_pos.at(i) - static_cast<float>(pose_u) * pose_offset_.at(i);
+         }
+       }
+     }
+@@ -1088,7 +1139,8 @@ controller_interface::return_type NeuralController::update(const rclcpp::Time &t
+   auto end_time = std::chrono::high_resolution_clock::now();
+   auto inference_duration_us =
+       std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time).count();
+-  RCLCPP_INFO(get_node()->get_logger(),
++  // Every tick (50 Hz): DEBUG, so the log does not cost the control loop time.
++  RCLCPP_DEBUG(get_node()->get_logger(),
+               "Policy inference took %.2f ms\tIMU measurement age: %.3f ms",
+               inference_duration_us / 1000.0, time_since_measurement_seconds * 1000.0);
+ 
+@@ -1123,7 +1175,8 @@ controller_interface::return_type NeuralController::update(const rclcpp::Time &t
+     }
+     // Scale and de-normalize to get the action vector
+     if (params_.action_types.at(i) == "position") {
+-      float unclipped = fade_in_multiplier * action * action_scale + default_joint_pos;
++      float unclipped = fade_in_multiplier * action * action_scale + default_joint_pos +
++                        static_cast<float>(pose_u) * pose_offset_.at(i);
+       action_.at(i) = std::clamp(unclipped, lower_limit, upper_limit);
+     } else {
+       action_.at(i) = fade_in_multiplier * action * action_scale;
+diff --git a/src/neural_controller.hpp b/src/neural_controller.hpp
+index 3d0d141..cdcdad1 100644
+--- a/src/neural_controller.hpp
++++ b/src/neural_controller.hpp
+@@ -4,6 +4,8 @@
+ 
+ #include <array>
+ #include <functional>
++#include <algorithm>
++#include <cmath>
+ #include <limits>
+ #include <memory>
+ #include <string>
+@@ -195,6 +197,30 @@ class NeuralController : public controller_interface::ControllerInterface {
+       reference_trick_subscriber_ = nullptr;
+   const std_msgs::msg::Float32MultiArray *last_reference_trick_ = nullptr;
+ 
++  // Pose offsets (params pose_offsets): joint offsets eased in, held and eased
++  // out on top of the policy's command, e.g. a small knee bend.
++  realtime_tools::RealtimeBuffer<std::shared_ptr<std_msgs::msg::Float32MultiArray>>
++      rt_pose_offset_ptr_;
++  rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr
++      pose_offset_subscriber_ = nullptr;
++  const std_msgs::msg::Float32MultiArray *last_pose_offset_ = nullptr;
++  double pose_start_ = std::numeric_limits<double>::infinity();  // time_since_fade_in
++  double pose_down_s_ = 0.0, pose_hold_s_ = 0.0, pose_up_s_ = 0.0;
++  std::vector<float> pose_offset_ = std::vector<float>(12, 0.0f);
++  // How far in [0, 1] the pose offset is applied at time_since_fade_in t.
++  double pose_envelope(double t) const {
++    const double x = t - pose_start_;
++    const double total = pose_down_s_ + pose_hold_s_ + pose_up_s_;
++    if (!std::isfinite(pose_start_) || x <= 0.0 || x >= total) return 0.0;
++    auto smooth = [](double u) {
++      u = std::clamp(u, 0.0, 1.0);
++      return u * u * (3.0 - 2.0 * u);
++    };
++    if (x < pose_down_s_) return smooth(x / pose_down_s_);
++    if (x < pose_down_s_ + pose_hold_s_) return 1.0;
++    return 1.0 - smooth((x - pose_down_s_ - pose_hold_s_) / pose_up_s_);
++  }
++
+   // Alias message types for future improvements
+   using ActionMsg = std_msgs::msg::Float32MultiArray;
+   using ObservationMsg = std_msgs::msg::Float32MultiArray;
+diff --git a/src/neural_controller_parameters.yaml b/src/neural_controller_parameters.yaml
+index 60c0ce8..0ba67f3 100644
+--- a/src/neural_controller_parameters.yaml
++++ b/src/neural_controller_parameters.yaml
+@@ -41,6 +41,13 @@ neural_controller:
+       description: "For jump-slot policies: accept reference tricks on ~/reference_trick (std_msgs/Float32MultiArray: playback_s, active_s, cross_fade_s, then an n x 12 joint-offset table). Each plays once through the jump-slot overlay, starting immediately, like a button jump",
+     }
+ 
++  pose_offsets:
++    {
++      type: bool,
++      default_value: false,
++      description: "Accept pose offsets on ~/pose_offset (std_msgs/Float32MultiArray: down_s, hold_s, up_s, then 12 joint offsets in rad). The offsets are eased in over down_s, held, and eased out over up_s, added straight to the policy's position command (and subtracted from the joint positions it observes), with the speed command held at zero while they play. Used for a small knee bend (squat) that the policy would not follow from a reference table",
++    }
++
+   max_vx_forward:
+     {
+       type: double,

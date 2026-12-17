@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pupper Dodging View</title>
+<style>
+  /* Colour means actor, everywhere on the page:
+     green = the ball, blue = Pupper, red = the instant it decided, amber = ball out of sight. */
+  :root {
+    --floor: #E9EDF2; --sheet: #FFFFFF; --ink: #17233A; --graphite: #56647B; --rule: #CCD4DF;
+    --ball: #63C416; --ball-ink: #2C7408; --ball-wash: #E3F5D2;
+    --robot: #2456D6; --robot-wash: #D5DFF9;
+    --decide: #D5322F; --unseen: #E3A008; --unseen-ink: #8A5F00;
+    --display: "DIN Alternate", "Bahnschrift", "Roboto Condensed", "DejaVu Sans Condensed", "Arial Narrow", sans-serif;
+    --body: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", "Noto Sans", system-ui, sans-serif;
+    --log-w: 348px; --bar-h: 52px;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--floor); color: var(--ink); font: 15px/1.45 var(--body); }
+  button, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px; padding: 6px 12px; }
+  button:hover:not(:disabled) { border-color: var(--ink); }
+  button:disabled { cursor: default; color: var(--graphite); background: transparent; }
+  select { background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px; padding: 6px 8px; }
+  :focus-visible { outline: 2px solid var(--robot); outline-offset: 2px; }
+  .num { font-family: var(--display); font-variant-numeric: tabular-nums; }
+  .quiet { color: var(--graphite); }
+
+  /* ---- top bar: what the robot is doing now, and the two ways to keep a throw */
+  #bar { position: sticky; top: 0; z-index: 10; height: var(--bar-h); display: flex; align-items: center; gap: 20px;
+         padding: 0 20px; background: var(--ink); color: #fff; }
+  #bar .name { font: 600 19px/1 var(--display); letter-spacing: .02em; white-space: nowrap; }
+  #live { flex: 1; display: flex; gap: 18px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13px; color: #C5CEDD; }
+  #live b { color: #fff; font-weight: 600; }
+  #live .armed, #live .armed b { color: #FFB4B0; } #live .down, #live .down b { color: #FFD27A; }
+  #bar button { background: transparent; color: #fff; border-color: #5B6B88; white-space: nowrap; }
+  #bar button.primary { background: #fff; color: var(--ink); border-color: #fff; font-weight: 600; }
+  #bar button:hover:not(:disabled) { border-color: #fff; }
+  #bar button:disabled { color: #8794AB; border-color: #3A4763; background: transparent; font-weight: 400; }
+  #bar button.counting { background: var(--decide); border-color: var(--decide); color: #fff; }
+
+  /* ---- two panes: the log of throws stays put, the chosen throw scrolls */
+  #app { display: grid; grid-template-columns: var(--log-w) minmax(0, 1fr); align-items: start; }
+  #log { position: sticky; top: var(--bar-h); height: calc(100vh - var(--bar-h)); display: flex; flex-direction: column;
+         background: var(--sheet); border-right: 1px solid var(--rule); }
+  #summary { margin: 0; padding: 14px 16px 10px; font-size: 13.5px; line-height: 1.4; }
+  #summary b { font-family: var(--display); font-size: 16px; }
+  #filters { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 16px 10px; border-bottom: 1px solid var(--rule); }
+  #filters button { padding: 2px 9px; font-size: 13px; border-radius: 3px; }
+  #filters button[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
+  #list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+  #list .day { padding: 10px 16px 4px; font-size: 12.5px; color: var(--graphite); background: var(--sheet); position: sticky; top: 0; }
+  .row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; column-gap: 10px; align-items: center;
+         padding: 8px 16px 8px 12px; border-left: 4px solid transparent; border-bottom: 1px solid var(--floor); cursor: pointer; }
+  .row:hover { background: #F5F7FA; }
+  .row.sel { background: var(--floor); border-left-color: var(--ink); }
+  .row .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .sub { font-size: 12.5px; color: var(--graphite); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .left { text-align: right; line-height: 1.1; }
+  .row .left b { font: 600 19px/1 var(--display); }
+  .row .left span { display: block; font-size: 11.5px; color: var(--graphite); }
+  .row.k-seen .title, .row.k-mark .title { font-weight: 500; }
+  .tight { color: var(--unseen-ink); } .late { color: var(--decide); }
+  .verdict-dodged { color: var(--ball-ink); font-weight: 600; } .verdict-hit { color: var(--decide); font-weight: 600; }
+  #logfoot { padding: 10px 16px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--graphite); line-height: 1.5; }
+  #logfoot a { color: var(--robot); } #logfoot .warn { color: var(--decide); font-weight: 600; }
+  #logfoot code { font-family: var(--body); color: var(--ink); word-break: break-all; }
+
+  /* ---- one throw */
+  #throw, #nothing { padding: 22px 28px 60px; max-width: 1180px; }
+  #nothing { color: var(--graphite); max-width: 60ch; } #nothing h1 { color: var(--ink); }
+  .crumb { display: flex; align-items: center; gap: 12px; font-size: 13.5px; color: var(--graphite); }
+  .crumb .kind { font-weight: 600; } .crumb .spacer { flex: 1; }
+  .crumb button { padding: 3px 10px; font-size: 13px; color: var(--ink); }
+  h1 { font: 600 26px/1.2 var(--display); margin: 10px 0 8px; max-width: 34em; letter-spacing: .005em; }
+  h2 { font: 600 17px/1.2 var(--display); margin: 0 0 10px; }
+  #story { margin: 0 0 14px; padding: 0; list-style: none; max-width: 76ch; color: #33415A; }
+  #story li { margin: 2px 0; }
+  #verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0 0; border-top: 1px solid var(--rule); }
+  #verdict .ask { font-weight: 600; margin-right: 4px; }
+  #verdict button[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
+  #note { flex: 1; min-width: 200px; border: 1px solid var(--rule); border-radius: 4px; padding: 6px 10px; background: var(--sheet); }
+
+  #flight { margin-top: 20px; background: var(--sheet); border: 1px solid var(--rule); }
+  #strip { display: block; width: 100%; height: auto; touch-action: none; cursor: ew-resize; user-select: none; -webkit-user-select: none; }
+  #strip text { font-family: var(--body); font-size: 12px; fill: var(--ink); }
+  #strip text.t { font-family: var(--display); font-size: 12.5px; fill: var(--graphite); }
+  #strip text.m { paint-order: stroke; stroke: var(--sheet); stroke-width: 5px; stroke-linejoin: round; font-weight: 600; }
+  #cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 2px; align-items: start; background: #0E1626; border-top: 1px solid var(--rule); }
+  .cam { position: relative; aspect-ratio: 16 / 9; } .cam canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .cam .cap { position: absolute; left: 8px; bottom: 6px; color: #fff; font-size: 12px; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  #transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; border-top: 1px solid var(--rule); }
+  #transport #play { min-width: 74px; background: var(--ink); color: #fff; border-color: var(--ink); font-weight: 600; }
+  #clock { font: 600 17px/1 var(--display); min-width: 86px; text-align: right; }
+  #transport .spacer { flex: 1; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0 12px 10px; font-size: 12.5px; color: var(--graphite); }
+  .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; }
+
+  .split { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); gap: 28px 36px; margin-top: 28px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { padding: 6px 0; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: baseline; }
+  th { font-weight: 500; font-size: 12.5px; color: var(--graphite); }
+  td.v, th.v { text-align: right; white-space: nowrap; padding-left: 14px; }
+  td.v { font: 600 16px/1.2 var(--display); }
+  tr.group td { border-bottom: 0; padding: 14px 0 2px; font-size: 12.5px; color: var(--graphite); }
+  tr.group:first-child td { padding-top: 0; }
+  td small { display: block; color: var(--graphite); font-size: 12.5px; }
+  #top { display: block; width: 100%; max-width: 300px; height: auto; }
+  #top text { font-family: var(--body); font-size: 11px; fill: var(--graphite); }
+  #files { margin: 0; line-height: 1.9; } #files a { color: var(--robot); margin-right: 14px; white-space: nowrap; }
+  #files code { font-family: var(--body); color: var(--graphite); word-break: break-all; }
+  .block { margin-top: 26px; }
+
+  #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 9px 16px;
+           border-radius: 4px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 90vw; }
+  #toast.show { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+
+  @media (max-width: 980px) {
+    #app { grid-template-columns: minmax(0, 1fr); }
+    #log { position: static; height: auto; max-height: 46vh; border-right: 0; border-bottom: 1px solid var(--rule); }
+    #throw, #nothing { padding: 16px 14px 50px; }
+    .split { grid-template-columns: 1fr; }
+    #bar { height: auto; flex-wrap: wrap; padding: 8px 14px; gap: 8px 14px; position: static; }
+    #live { order: 3; flex-basis: 100%; flex-wrap: wrap; white-space: normal; gap: 4px 14px; }
+    h1 { font-size: 22px; }
+    #cams { grid-template-columns: 1fr; }
+    .crumb { flex-wrap: wrap; gap: 4px 12px; }
+  }
+</style>
+</head>
+<body>
+<header id="bar">
+  <span class="name">Pupper Dodging View</span>
+  <div id="live" aria-live="polite">Connecting</div>
+  <button id="next" class="primary" title="Press, then throw. What the cameras see in the next few seconds is kept, whether or not Pupper reacts.">Record the next throw</button>
+  <button id="mark" title="Keeps what the cameras saw in the last few seconds, for a throw Pupper did not react to.">Keep the last 3 s</button>
+</header>
+
+<div id="app">
+  <nav id="log" aria-label="Saved throws">
+    <p id="summary"></p>
+    <div id="filters" role="group" aria-label="Show"></div>
+    <ol id="list"></ol>
+    <div id="logfoot"></div>
+  </nav>
+
+  <main id="nothing">
+    <h1>No throw chosen</h1>
+    <p>Throw a ball at Pupper with the stack running. Every dodge, and every throw it sees but does not dodge, appears in the list. To keep a throw whether or not Pupper reacts, press “Record the next throw” first.</p>
+  </main>
+
+  <main id="throw" hidden>
+    <div class="crumb">
+      <span id="d-when" class="num"></span><span id="d-kind" class="kind"></span><span id="d-note"></span>
+      <span class="spacer"></span>
+      <button id="newer" title="Up arrow">Newer</button><button id="older" title="Down arrow">Older</button>
+    </div>
+    <h1 id="headline"></h1>
+    <ul id="story"></ul>
+    <div id="verdict">
+      <span class="ask">What really happened?</span>
+      <span id="result-buttons"></span>
+      <input type="text" id="note" placeholder="Note: who threw, from where" aria-label="Note">
+    </div>
+
+    <section id="flight" aria-label="The throw, in time">
+      <svg id="strip" viewBox="0 0 1000 158" role="img" aria-label="Timeline of the throw. Drag to move through the video."></svg>
+      <div class="legend">
+        <span><i style="background:var(--ball-wash);border-bottom:3px solid var(--ball-ink)"></i>Ball tracked (dark marks: pictures it was seen in)</span>
+        <span><i style="background:var(--unseen)"></i>Ball out of sight</span>
+        <span><i style="background:var(--sheet);border:1.5px solid var(--ink)"></i>Pupper making up its mind</span>
+        <span><i style="background:var(--robot-wash)"></i>Command on its way</span>
+        <span><i style="background:var(--robot)"></i>Pupper moving</span>
+      </div>
+      <div id="cams"></div>
+      <div id="transport">
+        <button id="play">Play</button>
+        <button id="back" title="Left arrow" aria-label="One picture back">◀</button>
+        <button id="fwd" title="Right arrow" aria-label="One picture forward">▶</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="1">Real speed</option><option value="0.5">Half speed</option>
+          <option value="0.25" selected>Quarter speed</option><option value="0.1">One tenth</option>
+        </select>
+        <label><input type="checkbox" id="overlay" checked> Show what Pupper detected</label>
+        <span class="spacer"></span>
+        <span id="clock" class="num"></span>
+      </div>
+    </section>
+
+    <div class="split">
+      <section>
+        <h2>Where the time went</h2>
+        <table id="numbers"></table>
+      </section>
+      <section>
+        <h2>The move, from above</h2>
+        <svg id="top" viewBox="0 0 300 250"></svg>
+        <p class="quiet" id="move-text" style="margin:6px 0 0;font-size:13.5px"></p>
+      </section>
+    </div>
+
+    <section class="block">
+      <h2>Cameras during this throw</h2>
+      <table id="camtable"></table>
+    </section>
+    <section class="block">
+      <h2>Files</h2>
+      <p id="files"></p>
+    </section>
+  </main>
+</div>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const ms = (v) => (v == null ? "not measured" : v + " ms");
+const signed = (sec) => (sec >= 0 ? "+" : "−") + Math.abs(Math.round(sec * 1000));
+let throws = [], selected = null, cur = null, results = [], windowS = 3.2, filter = "all";
+const KIND = {dodge: "Dodged (armed)", dry: "Dry run", seen: "Seen, no dodge", mark: "Saved by hand"};
+const FILTERS = [["all", "All"], ["dodge", "Dodged"], ["dry", "Dry run"], ["seen", "No dodge"], ["mark", "Saved by hand"]];
+
+function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 2800); }
+async function getJSON(url, opts) { const r = await fetch(url, opts); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; }
+function median(a) { a = a.filter((v) => v != null).sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : null; }
+function when(id) { const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(id); return m ? m[4] + ":" + m[5] + ":" + m[6] : id; }
+function day(id) {
+  const m = /^(\d{4})(\d\d)(\d\d)/.exec(id); if (!m) return "";
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(undefined, {weekday: "long", day: "numeric", month: "long"});
+}
+function fromWhere(deg) {
+  if (deg == null) return "";
+  const a = Math.abs(((deg + 180) % 360 + 360) % 360 - 180), side = deg >= 0 ? "left" : "right";
+  return a <= 22 ? "from the front" : a <= 67 ? "from the front-" + side : a <= 112 ? "from the " + side : a <= 157 ? "from the rear-" + side : "from behind";
+}
+function title(t) {
+  if (!t.ready) return t.error ? "Could not be read" : "Being worked out";
+  if ((t.kind === "dodge" || t.kind === "dry") && t.move) {
+    return t.kind === "dry" ? "Would " + t.move : t.move.replace(/^run /, "Ran ").replace(/^sidestep /, "Sidestepped ");
+  }
+  if (t.kind === "seen") return "Seen, no dodge";
+  return t.tracked ? "Saved by hand" : "Saved by hand, no ball tracked";
+}
+function headline(t) {
+  // The throw in one short sentence; the full account follows underneath.
+  const n = t.numbers, move = t.plan && t.plan.vx !== undefined ? title({ready: true, kind: t.kind, move: describeMove(t.plan)}) : "";
+  if ((t.kind === "dodge" || t.kind === "dry") && move) {
+    let s = move;
+    if (n.seen_to_decision_ms != null) s += (t.kind === "dry" ? ": decided " : " ") + n.seen_to_decision_ms + " ms after first seeing the ball";
+    if (n.time_left_at_decision_ms != null) s += ", with " + n.time_left_at_decision_ms + " ms left";
+    return s + ".";
+  }
+  if (t.kind === "seen") return "Saw the ball in flight and did not dodge.";
+  if (t.kind === "mark") return t.track == null ? "Saved by hand. No ball was tracked." : "Saved by hand. A ball was tracked.";
+  return "";
+}
+function describeMove(plan) {
+  const fore = plan.vx > 0 ? "forward" : plan.vx < 0 ? "backward" : "", side = plan.vy > 0 ? "left" : plan.vy < 0 ? "right" : "";
+  return fore && side ? "run " + fore + "-" + side : fore ? "run " + fore : side ? "sidestep " + side : "stay";
+}
+function dial(deg) {
+  // The robot's nose points up; the dot is where the ball came from.
+  let dot = "";
+  if (deg != null) { const b = deg * Math.PI / 180; dot = '<circle cx="' + (13 - Math.sin(b) * 8.5).toFixed(1) + '" cy="' + (13 - Math.cos(b) * 8.5).toFixed(1) + '" r="3.6" fill="var(--ball)" stroke="var(--ball-ink)" stroke-width="1"/>'; }
+  return '<svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="8.5" fill="none" stroke="var(--rule)" stroke-width="1.5"/><path d="M13 8.2 L15.6 15 H10.4 Z" fill="var(--graphite)"/>' + dot + "</svg>";
+}
+
+// ---------------------------------------------------------------- what the robot is doing now
+function renderLive(s) {
+  let h;
+  if (!s.ros) h = "<span>Saved throws only. Not connected to the robot.</span>";
+  else if (!s.live) h = '<span class="down"><b>The dodge node is not running.</b> Start it with robot/start.sh</span>';
+  else {
+    const st = s.state, parts = [];
+    parts.push(st.armed ? '<span class="armed"><b>Armed.</b> Pupper will move.</span>' : "<span><b>Dry run.</b> Pupper will not move.</span>");
+    if (!st.can_dodge) parts.push('<span class="down"><b>Cannot dodge:</b> ' + esc(st.cannot_reason) + "</span>");
+    if (st.imu_alive === false) parts.push('<span class="down"><b>No IMU</b></span>');
+    for (const [name, c] of Object.entries(st.cameras || {})) {
+      const bad = !c.alive || c.problem;
+      parts.push("<span" + (bad || c.latency_ms > 100 ? ' class="down"' : "") + ' title="Pictures per second, and how old a picture is once processed">' + esc(name) + " " +
+        (bad ? "<b>not working</b>" : '<b class="num">' + Math.round(c.fps) + '</b> a second, <b class="num">' + Math.round(c.latency_ms) + "</b> ms old") + "</span>");
+    }
+    h = parts.join("");
+  }
+  $("live").innerHTML = h;
+  $("mark").disabled = $("next").disabled = !s.live;
+}
+
+// ---------------------------------------------------------------- the log
+function shown() { return throws.filter((t) => filter === "all" || t.kind === filter); }
+function renderSummary() {
+  const real = throws.filter((t) => t.ready && (t.kind === "dodge" || t.kind === "dry"));
+  const count = (r) => throws.filter((t) => t.label.result === r).length, dodged = count("dodged"), hit = count("hit");
+  let s = "<b>" + throws.length + "</b> " + (throws.length === 1 ? "throw" : "throws") + " saved.";
+  if (dodged + hit) s += " Of the " + (dodged + hit) + " you marked, <b>" + dodged + "</b> dodged and <b>" + hit + "</b> hit.";
+  const decide = median(real.map((t) => t.numbers.seen_to_decision_ms)), start = median(real.map((t) => t.numbers.decision_to_body_ms));
+  if (decide != null) s += " Pupper typically decides <b>" + decide + "</b> ms after first seeing the ball" + (start != null ? " and is moving <b>" + start + "</b> ms later." : ".");
+  $("summary").innerHTML = s;
+  $("filters").innerHTML = FILTERS.map(([key, name]) => {
+    const n = key === "all" ? throws.length : throws.filter((t) => t.kind === key).length;
+    return n || key === "all" ? '<button data-f="' + key + '" aria-pressed="' + (filter === key) + '">' + name + ' <span class="num">' + n + "</span></button>" : "";
+  }).join("");
+}
+function renderList() {
+  let last = "";
+  const rows = shown().map((t) => {
+    let head = "";
+    if (day(t.id) !== last) { last = day(t.id); head = '<li class="day">' + esc(last) + "</li>"; }
+    const n = t.numbers || {}, left = n.time_left_at_decision_ms;
+    const sub = [when(t.id), t.ready ? fromWhere(t.from_deg) : (t.error || "")].filter(Boolean).join(", ");
+    let right = "";
+    if (t.ready && left != null) right = '<b class="' + (t.timing !== "ok" ? t.timing : "") + '">' + left + "</b><span>ms left" + (t.timing !== "ok" ? ", " + t.timing : "") + "</span>";
+    else if (t.ready && t.gap_ms >= 120) right = "<b>" + t.gap_ms + "</b><span>ms unseen</span>";
+    const verdict = t.label.result ? ', <span class="verdict-' + esc(t.label.result.replace(/ /g, "-")) + '">' + esc(t.label.result) + "</span>" : "";
+    return head + '<li class="row k-' + (t.kind || "none") + (t.id === selected ? " sel" : "") + '" data-id="' + esc(t.id) + '" tabindex="0">' + dial(t.ready ? t.from_deg : null) +
+      '<div><div class="title">' + esc(title(t)) + '</div><div class="sub">' + esc(sub) + verdict + '</div></div><div class="left">' + right + "</div></li>";
+  });
+  $("list").innerHTML = rows.join("") || '<li class="day">' + (throws.length ? "Nothing of this kind yet." : "No throws saved yet.") + "</li>";
+}
+function renderFoot(j) {
+  $("logfoot").innerHTML = (j.busy ? esc(j.busy.charAt(0).toUpperCase() + j.busy.slice(1)) + ".<br>" : "") +
+    "Kept in <code>" + esc(j.folder) + '</code><br><a href="/csv">Download throws.csv</a><br>' +
+    (j.disk.free_gb < 3 ? '<span class="warn">Only ' + j.disk.free_gb + " GB free. Delete old throws.</span>" : "Throws use " + j.disk.throws_gb + " GB; " + j.disk.free_gb + " GB free.");
+}
+async function refresh() {
+  try {
+    const j = await getJSON("/api/throws");
+    throws = j.throws; results = j.results; windowS = j.window_s;
+    if (!$("next").classList.contains("counting")) $("mark").textContent = "Keep the last " + Math.floor(j.window_s) + " s";
+    renderLive(j.status); renderSummary(); renderList(); renderFoot(j);
+    if (!selected && throws.length) {
+      const m = /^#([^@]+)(?:@(-?\d+))?$/.exec(location.hash), want = m && throws.find((t) => t.id === m[1] && t.ready);
+      if (want) select(want.id, m[2] == null ? null : parseInt(m[2], 10) / 1000);
+      else if (throws[0].ready) select(throws[0].id);
+    }
+  } catch (e) { $("live").innerHTML = '<span class="down"><b>Pupper Dodging View is not answering.</b> Is it still running on the Pupper?</span>'; }
+}
+$("list").addEventListener("click", (e) => { const li = e.target.closest(".row"); if (li) select(li.dataset.id); });
+$("list").addEventListener("keydown", (e) => { if (e.key === "Enter") { const li = e.target.closest(".row"); if (li) select(li.dataset.id); } });
+$("filters").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { filter = b.dataset.f; renderSummary(); renderList(); } });
+function step(dir) {
+  const list = shown().filter((t) => t.ready), i = list.findIndex((t) => t.id === selected);
+  const next = list[Math.max(0, Math.min(list.length - 1, i + dir))];
+  if (next && next.id !== selected) select(next.id);
+}
+$("newer").addEventListener("click", () => step(-1));
+$("older").addEventListener("click", () => step(1));
+
+async function keep(wait) {
+  try {
+    const j = await getJSON("/api/mark", {method: "POST", body: JSON.stringify({note: wait ? "recorded on request" : "kept on request", wait: wait})});
+    if (!j.ok) return toast(j.error);
+    if (!wait) return toast("Kept. It appears in the list in a few seconds.");
+    const b = $("next"), label = b.textContent, until = Date.now() + wait * 1000;
+    b.classList.add("counting");
+    const timer = setInterval(() => {
+      const left = (until - Date.now()) / 1000;
+      if (left <= 0) { clearInterval(timer); b.textContent = label; b.classList.remove("counting"); toast("Recorded. It appears in the list in a few seconds."); }
+      else b.textContent = "Throw now: " + left.toFixed(1) + " s";
+    }, 100);
+  } catch (e) { toast(String(e.message || e)); }
+}
+$("mark").addEventListener("click", () => keep(0));
+$("next").addEventListener("click", () => keep(Math.max(1, windowS - 0.2)));
+
+// ---------------------------------------------------------------- one throw
+async function select(id, at) {
+  selected = id; renderList();
+  const row = $("list").querySelector(".row.sel"); if (row) row.scrollIntoView({block: "nearest"});
+  if (at == null) history.replaceState(null, "", "#" + id);
+  let j;
+  try { j = await getJSON("/api/throw/" + encodeURIComponent(id)); } catch (e) { toast(String(e.message || e)); return; }
+  if (selected !== id) return;
+  stop();
+  cur = {id: id, t: j.throw, frames: j.frames, label: j.label, images: new Map(), shown: {}, T: 0};
+  const t = j.throw;
+  $("nothing").hidden = true; $("throw").hidden = false;
+  $("d-when").textContent = day(id) + ", " + when(id);
+  $("d-kind").textContent = KIND[t.kind] + (t.timing === "late" ? ", decided too late" : t.timing === "tight" ? ", decided at the last moment" : "");
+  $("d-kind").className = "kind" + (t.timing !== "ok" ? " " + t.timing : "");
+  $("d-note").textContent = t.rebuilt ? "Worked out again from the pictures: this recording has no live trace." : "";
+  const own = headline(t);
+  $("headline").textContent = own || t.story[0] || "";
+  $("story").innerHTML = t.story.slice(own && (t.kind === "dodge" || t.kind === "dry") ? 1 : 0).map((s) => "<li>" + esc(s) + "</li>").join("");
+  $("result-buttons").innerHTML = results.filter((r) => r).map((r) => '<button data-r="' + esc(r) + '" aria-pressed="' + (j.label.result === r) + '">' + esc(r.charAt(0).toUpperCase() + r.slice(1)) + "</button>").join(" ");
+  $("note").value = j.label.note || "";
+  const tm = t.times, dur = (t.plan && t.plan.duration) || 0, first = tm.first_seen != null ? tm.first_seen : t.window[0];
+  const end = Math.max(tm.contact || 0, tm.command != null ? tm.command + dur : 0, tm.decision != null && t.kind === "dry" ? dur : 0, 0.15);
+  cur.T0 = Math.max(t.window[0], first - 0.3); cur.T1 = Math.min(t.window[1], end + 0.3);
+  if (cur.T1 - cur.T0 < 0.4) { cur.T0 = t.window[0]; cur.T1 = t.window[1]; }
+  renderNumbers(t); renderCamTable(t); renderTop(t); buildCams(); renderFiles(j); renderStrip();
+  seekTo(at == null ? cur.T0 : at);
+  const list = shown().filter((x) => x.ready), i = list.findIndex((x) => x.id === id);
+  $("newer").disabled = i <= 0; $("older").disabled = i < 0 || i >= list.length - 1;
+}
+function renderFiles(j) {
+  const id = cur.id, enc = encodeURIComponent;
+  cur.making = j.making;
+  const videos = j.videos.length ? j.videos.map((v) => '<a href="/video/' + enc(id) + "/" + enc(v) + '" target="_blank">' + esc(v) + "</a>").join(" ")
+    : j.making ? '<span class="quiet">Making the video files. About half a minute.</span> '
+    : '<button id="mkvideo" title="Writes an .mp4 per camera, plain and with the detections drawn on. It takes processor time, so do it between throws.">Make video files</button> ';
+  $("files").innerHTML = videos + ' <a href="/zip/' + enc(id) + '">Download ' + (j.videos.length ? "numbers and videos" : "the numbers") + " as a .zip</a><br><code>" + esc(j.folder) + "</code>";
+}
+$("files").addEventListener("click", async (e) => {
+  if (e.target.id !== "mkvideo" || !cur) return;
+  try { await getJSON("/api/videos/" + encodeURIComponent(cur.id), {method: "POST", body: "{}"}); renderFiles({videos: [], making: true, folder: $("files").querySelector("code").textContent}); }
+  catch (err) { toast(String(err.message || err)); }
+});
+async function pollFiles() {
+  if (!cur || !cur.making) return;
+  try { const j = await getJSON("/api/throw/" + encodeURIComponent(cur.id) + "?files"); if (j.videos.length || !j.making) renderFiles(j); } catch (e) { /* next time */ }
+}
+async function saveLabel(result) {
+  if (!cur) return;
+  try {
+    const j = await getJSON("/api/label/" + encodeURIComponent(cur.id), {method: "POST", body: JSON.stringify({result: result, note: $("note").value})});
+    cur.label = j.label;
+    for (const b of $("result-buttons").children) b.setAttribute("aria-pressed", b.dataset.r === j.label.result);
+    const row = throws.find((x) => x.id === cur.id); if (row) row.label = j.label;
+    renderSummary(); renderList();
+  } catch (e) { toast(String(e.message || e)); }
+}
+$("result-buttons").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) saveLabel(cur.label.result === b.dataset.r ? "" : b.dataset.r); });
+$("note").addEventListener("change", () => saveLabel(cur.label.result));
+
+function renderNumbers(t) {
+  const n = t.numbers, row = (name, v, why) => "<tr><td>" + name + (why ? "<small>" + why + "</small>" : "") + '</td><td class="v">' + ms(v) + "</td></tr>";
+  const group = (name) => '<tr class="group"><td colspan="2">' + name + "</td></tr>";
+  const decided = t.kind === "dodge" || t.kind === "dry";
+  let h = group(decided ? "Seeing and deciding" : "Seeing") +
+    (decided ? row("Ball first in a picture, to the decision", n.seen_to_decision_ms, "How long Pupper took to make up its mind") : "") +
+    row("That first picture reaching the tracker", n.first_picture_delay_ms, "Camera and processing delay") +
+    row("Then until it counted as a ball", n.tracking_ms, "It waits for three pictures that agree");
+  if (t.kind === "dodge") h += group("Pupper") +
+    row("Decision, to the command being sent", n.decision_to_command_ms) +
+    row("Command, to the mux passing it on", n.command_to_mux_ms) +
+    row("Command, to the body starting to move", n.command_to_body_ms, "The robot's own latency") +
+    row("Decision, to the body starting to move", n.decision_to_body_ms, "From recognising the ball to moving") +
+    row("Ball first seen, to the body moving", n.seen_to_body_ms, "The whole reaction");
+  if (t.kind === "dodge" || t.kind === "dry") h += group("Margin") +
+    row("Time left at the decision", n.time_left_at_decision_ms, "Until the ball was due") +
+    row("Time the move needs", n.needed_ms, "Reaction plus getting clear, as planned") +
+    (t.kind === "dodge" ? row("Time left once the body was moving", n.time_left_when_moving_ms) : "");
+  $("numbers").innerHTML = h;
+}
+function renderCamTable(t) {
+  $("camtable").innerHTML = '<tr><th>Camera</th><th class="v">Pictures a second</th><th class="v" title="How old a picture was once it had been processed">Picture age</th><th class="v">Processing</th><th class="v">Pictures with the ball</th><th class="v">First saw it</th></tr>' +
+    Object.entries(t.cameras).map(([name, c]) => "<tr><td>" + esc(name) + '</td><td class="v">' + c.fps + '</td><td class="v' + (c.age_ms > 100 ? " late" : "") + '">' + c.age_ms + ' ms</td><td class="v">' + c.process_ms +
+      ' ms</td><td class="v">' + c.frames_with_ball + " of " + c.frames + '</td><td class="v">' + (c.first_ball == null ? "never" : signed(c.first_ball) + " ms") + "</td></tr>").join("");
+}
+function renderTop(t) {
+  // The robot's own frame: forward is up the page, left is left.
+  const S = 52, cx = 150, cy = 125, P = (x, y) => [cx - y * S, cy - x * S];
+  const box = t.box || {x_min: -0.15, x_max: 0.17, y_min: -0.12, y_max: 0.12};
+  const [bx, by] = P(box.x_max, box.y_max), [bx2, by2] = P(box.x_min, box.y_min);
+  let s = '<circle cx="' + cx + '" cy="' + cy + '" r="' + S + '" fill="none" stroke="var(--rule)"/><circle cx="' + cx + '" cy="' + cy + '" r="' + 2 * S + '" fill="none" stroke="var(--rule)"/>' +
+    '<text x="' + (cx + S + 4) + '" y="' + (cy + 4) + '">1 m</text><text x="' + (cx + 2 * S - 24) + '" y="' + (cy - 8) + '">2 m</text>' +
+    '<text x="' + cx + '" y="' + (cy - 2 * S - 6) + '" text-anchor="middle">front</text><text x="' + cx + '" y="' + (cy + 2 * S + 15) + '" text-anchor="middle">behind</text>' +
+    '<rect x="' + bx + '" y="' + by + '" width="' + (bx2 - bx) + '" height="' + (by2 - by) + '" rx="3" fill="var(--ink)"/>';
+  for (const p of t.path) { const [x, y] = P(p[1], p[2]); if (x > -10 && x < 310 && y > -10 && y < 260) s += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="2.6" fill="var(--ball)" stroke="var(--ball-ink)" stroke-width=".6" opacity="' + (p[0] <= 0 ? 1 : 0.45) + '"/>'; }
+  if (t.plan && t.plan.direction) {
+    const d = t.plan.direction, len = 0.6, [x1, y1] = P(0, 0), [x2, y2] = P(d[0] * len, d[1] * len);
+    s += '<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--robot)"/></marker></defs>' +
+      '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="var(--robot)" stroke-width="3.5" marker-end="url(#ah)"/>';
+  }
+  $("top").innerHTML = s;
+  $("move-text").textContent = t.plan && t.plan.reason
+    ? t.plan.reason.charAt(0).toUpperCase() + t.plan.reason.slice(1) + ": vx " + t.plan.vx + ", vy " + t.plan.vy + " m/s for " + t.plan.duration + " s." +
+      (t.threat && t.threat.miss_m != null ? " The ball was predicted to pass " + Math.round(t.threat.miss_m * 100) + " cm from the body." : "")
+    : "Green dots: where the ball was tracked. No move was planned.";
+}
+
+// ---------------------------------------------------------------- the strip: the throw in time, and the scrubber for the video
+const GL = 62, GR = 14;
+let W = 1000;      // drawing width of the strip: narrower on a phone, so its lettering stays readable
+function X(v) { return GL + (v - cur.T0) / (cur.T1 - cur.T0) * (W - GL - GR); }
+function renderStrip() {
+  W = Math.max(470, Math.min(1000, Math.round(($("strip").clientWidth || 1000) * 1.12)));
+  $("strip").setAttribute("viewBox", "0 0 " + W + " 158");
+  const t = cur.t, tm = t.times, span = cur.T1 - cur.T0, BALL = 36, ROBOT = 66, H = 20;
+  const bar = (x0, x1, y, fill, extra) => '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + Math.max(1.5, x1 - x0).toFixed(1) + '" height="' + H + '" fill="' + fill + '"' + (extra || "") + "/>";
+  const inside = (x0, x1, y, text, fill) => (x1 - x0 > text.length * 6.4 + 12) ? '<text x="' + ((x0 + x1) / 2).toFixed(1) + '" y="' + (y + 14) + '" text-anchor="middle" style="fill:' + fill + ';font-weight:600">' + text + "</text>" : "";
+  let s = "";
+  const stepT = [0.1, 0.2, 0.5, 1].find((c) => (W - GL - GR) * c / span >= 46) || 2;
+  for (let v = Math.ceil(cur.T0 / stepT - 1e-6) * stepT; v <= cur.T1 + 1e-6; v += stepT) {
+    const x = X(v), zero = Math.abs(v) < 1e-6;
+    s += '<line x1="' + x.toFixed(1) + '" y1="24" x2="' + x.toFixed(1) + '" y2="' + (ROBOT + H + 6) + '" stroke="' + (zero ? "var(--graphite)" : "var(--floor)") + '" stroke-width="1"/>' +
+      (x > GL + 12 ? '<text class="t" x="' + x.toFixed(1) + '" y="16" text-anchor="middle"' + (zero ? ' style="fill:var(--ink);font-weight:600"' : "") + ">" + Math.round(v * 1000) + "</text>" : "");
+  }
+  s += '<text class="t" x="12" y="16">ms</text>' +
+    '<text x="12" y="' + (BALL + 14) + '" style="font-weight:600">Ball</text><text x="12" y="' + (ROBOT + 14) + '" style="font-weight:600">Pupper</text>';
+
+  // The ball: tracked from first sight to when it was due (or last seen); every picture it was found in is a mark.
+  const sight = [];
+  for (const f of Object.values(cur.frames)) f.ball.forEach((b, i) => { if (b >= 0) sight.push(f.t[i]); });
+  sight.sort((a, b) => a - b);
+  if (tm.first_seen != null) {
+    const end = tm.contact != null ? tm.contact : (sight.length ? sight[sight.length - 1] : tm.first_seen);
+    s += bar(X(tm.first_seen), X(Math.min(end, cur.T1)), BALL, "var(--ball-wash)");
+    for (const g of t.gaps) if (g.duration >= 0.08) {
+      const x0 = X(g.start), x1 = X(Math.min(g.end, cur.T1));
+      s += bar(x0, x1, BALL, "var(--unseen)", ' opacity=".85"') + inside(x0, x1, BALL, "out of sight " + Math.round(g.duration * 1000) + " ms", "#3B2A00");
+    }
+    for (const v of sight) if (v >= cur.T0 && v <= cur.T1) s += '<line x1="' + X(v).toFixed(1) + '" y1="' + (BALL + H - 6) + '" x2="' + X(v).toFixed(1) + '" y2="' + (BALL + H) + '" stroke="var(--ball-ink)" stroke-width="2"/>';
+  } else s += '<text x="' + (GL + 8) + '" y="' + (BALL + 14) + '" style="fill:var(--graphite)">No ball was tracked in this recording</text>';
+
+  // Pupper: making up its mind, then the command on its way, then moving.
+  const marks = [];
+  if (tm.first_seen != null) marks.push([tm.first_seen, "first seen", "var(--ball-ink)"]);
+  if (tm.decision != null) {
+    const d0 = tm.first_seen != null ? tm.first_seen : tm.decision, dur = (t.plan && t.plan.duration) || 0;
+    s += bar(X(d0), X(tm.decision), ROBOT, "var(--sheet)", ' stroke="var(--ink)" stroke-width="1.5"') + inside(X(d0), X(tm.decision), ROBOT, Math.round((tm.decision - d0) * 1000) + " ms to decide", "var(--ink)");
+    if (t.kind === "dodge" && tm.command != null) {
+      const moving = tm.body != null ? tm.body : tm.command, stopAt = Math.min(tm.command + dur, cur.T1);
+      if (tm.body != null) s += bar(X(tm.decision), X(tm.body), ROBOT, "var(--robot-wash)") + inside(X(tm.decision), X(tm.body), ROBOT, Math.round((tm.body - tm.decision) * 1000) + " ms", "var(--robot)");
+      s += bar(X(moving), X(stopAt), ROBOT, "var(--robot)") + inside(X(moving), X(stopAt), ROBOT, "moving", "#fff");
+      if (tm.body != null) marks.push([tm.body, "body moves", "var(--robot)"]);
+    } else if (t.kind === "dry") {
+      const stopAt = Math.min(tm.decision + dur, cur.T1);
+      s += bar(X(tm.decision), X(stopAt), ROBOT, "none", ' stroke="var(--robot)" stroke-width="1.5" stroke-dasharray="5 4"') + inside(X(tm.decision), X(stopAt), ROBOT, "would move (dry run)", "var(--robot)");
+    }
+    s += '<line x1="' + X(tm.decision).toFixed(1) + '" y1="26" x2="' + X(tm.decision).toFixed(1) + '" y2="' + (ROBOT + H + 4) + '" stroke="var(--decide)" stroke-width="2.5"/>';
+    marks.push([tm.decision, "decided", "var(--decide)"]);
+  } else s += '<text x="' + (GL + 8) + '" y="' + (ROBOT + 14) + '" style="fill:var(--graphite)">' + (t.kind === "seen" ? "No dodge" : "No decision in this recording") + "</text>";
+  if (tm.contact != null && tm.contact <= cur.T1) {
+    const x = X(tm.contact).toFixed(1);
+    s += '<line x1="' + x + '" y1="26" x2="' + x + '" y2="' + (ROBOT + H + 4) + '" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="3 3"/>';
+    marks.push([tm.contact, "ball due", "var(--ink)"]);
+  }
+  // Labels under the lanes, on as many rows as it takes for them not to collide.
+  marks.sort((a, b) => a[0] - b[0]);
+  const rows = [[110, []], [126, []], [142, []]];
+  let labels = "";
+  marks.forEach(([v, name, colour], i) => {
+    const x = X(v), text = name + " " + signed(v), need = text.length * 6.6 + 12;
+    const nextX = i + 1 < marks.length ? X(marks[i + 1][0]) : W + 999;
+    const left = (nextX - x < need || x + need > W - GR) && x - need > GL;       // write to the left of its line when the next one is close
+    const a = left ? x - need : x, b = left ? x : x + need;
+    const lane = rows.find((r) => r[1].every(([p, q]) => b < p || a > q)) || rows[rows.length - 1];
+    lane[1].push([a, b]);
+    s += '<line x1="' + x.toFixed(1) + '" y1="' + (ROBOT + H + 4) + '" x2="' + x.toFixed(1) + '" y2="' + (lane[0] + 3) + '" stroke="' + colour + '" stroke-width="1"/>';
+    labels += '<text class="m" x="' + (left ? x - 5 : x + 5).toFixed(1) + '" y="' + lane[0] + '" text-anchor="' + (left ? "end" : "start") + '" style="fill:' + colour + '">' + text + "</text>";
+  });
+  s += labels;
+  s += '<g id="head"><line x1="0" y1="20" x2="0" y2="150" stroke="var(--ink)" stroke-width="1.5"/><path d="M-6 20 h12 l-6 8 z" fill="var(--ink)"/></g>';
+  $("strip").innerHTML = s;
+  moveHead();
+}
+function moveHead() { const h = $("head"); if (h && cur) h.setAttribute("transform", "translate(" + X(cur.T).toFixed(1) + " 0)"); }
+function stripTime(e) {
+  const r = $("strip").getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W;
+  return cur.T0 + (x - GL) / (W - GL - GR) * (cur.T1 - cur.T0);
+}
+let dragging = false;
+$("strip").addEventListener("pointerdown", (e) => { if (!cur) return; dragging = true; $("strip").setPointerCapture(e.pointerId); stop(); seekTo(stripTime(e)); });
+$("strip").addEventListener("pointermove", (e) => { if (dragging && cur) seekTo(stripTime(e)); });
+$("strip").addEventListener("pointerup", () => { dragging = false; });
+$("strip").addEventListener("pointercancel", () => { dragging = false; });
+
+// ---------------------------------------------------------------- the pictures
+let playing = false, lastTick = 0;
+function camOrder() {
+  const c = cur.t.cameras;
+  return Object.keys(cur.frames).filter((n) => cur.frames[n].t.length).sort((a, b) => ((c[b] || {}).frames_with_ball || 0) - ((c[a] || {}).frames_with_ball || 0));
+}
+function buildCams() {
+  $("cams").innerHTML = camOrder().map((name) => {
+    const size = cur.frames[name].size || [1280, 720], w = 640, h = Math.round(640 * size[1] / size[0]);
+    return '<div class="cam"><canvas id="cv-' + name + '" width="' + w + '" height="' + h + '"></canvas><span class="cap" id="cap-' + name + '"></span></div>';
+  }).join("");
+}
+function frameAt(f, T) { let lo = 0, hi = f.t.length - 1; if (T <= f.t[0]) return 0; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (f.t[mid] <= T) lo = mid; else hi = mid - 1; } return lo; }
+function image(name, i) {
+  const key = name + "/" + i;
+  let img = cur.images.get(key);
+  if (!img) {
+    img = new Image();
+    img.src = "/api/frame/" + encodeURIComponent(cur.id) + "/" + encodeURIComponent(name) + "/" + i + ".jpg";
+    cur.images.set(key, img);
+    if (cur.images.size > 500) cur.images.delete(cur.images.keys().next().value);
+  }
+  return img;
+}
+const STATE = {SEARCH: "looking", TRACK: "tracking", THREAT: "hit predicted", DODGE: "dodging", RECOVER: "settling"};
+function draw(name, i) {
+  const me = cur, f = me.frames[name], cv = $("cv-" + name);
+  if (!cv) return;
+  const img = image(name, i);
+  const paint = () => {
+    if (cur !== me || me.shown[name] !== i) return;
+    const g = cv.getContext("2d"), on = $("overlay").checked;
+    g.drawImage(img, 0, 0, cv.width, cv.height);
+    if (on) {
+      const k = cv.width / ((f.size || [img.naturalWidth])[0] || img.naturalWidth);
+      f.blobs[i].forEach((b, j) => {
+        if (j === f.ball[i]) { g.strokeStyle = "#7CF02A"; g.lineWidth = 2.5; g.beginPath(); g.arc(b[0] * k, b[1] * k, Math.max(b[2], b[3]) * k / 2 + 6, 0, 7); g.stroke(); }
+        else { g.strokeStyle = "#FFC21A"; g.lineWidth = 1.5; g.strokeRect((b[0] - b[2] / 2) * k - 3, (b[1] - b[3] / 2) * k - 3, b[2] * k + 6, b[3] * k + 6); }
+      });
+    }
+    $("cap-" + name).textContent = name + ", " + signed(f.t[i]) + " ms" + (on && f.state[i] ? ", " + (STATE[f.state[i]] || f.state[i]) : "");
+  };
+  if (img.complete && img.naturalWidth) paint(); else img.addEventListener("load", paint, {once: true});
+  for (let n = 1; n <= 3; n++) if (i + n < f.t.length) image(name, i + n);
+}
+function show() {
+  for (const name of Object.keys(cur.frames)) {
+    const f = cur.frames[name];
+    if (!f.t.length) continue;
+    const i = frameAt(f, cur.T);
+    if (cur.shown[name] !== i) { cur.shown[name] = i; draw(name, i); }
+  }
+  $("clock").textContent = signed(cur.T) + " ms";
+  moveHead();
+}
+function seekTo(T) { cur.T = Math.max(cur.T0, Math.min(cur.T1, T)); show(); }
+function tick(now) {
+  if (!playing || !cur) return;
+  const dt = Math.min(0.1, (now - lastTick) / 1000); lastTick = now;
+  cur.T += dt * parseFloat($("speed").value);
+  if (cur.T >= cur.T1) { cur.T = cur.T1; show(); stop(); return; }
+  show(); requestAnimationFrame(tick);
+}
+function stop() { playing = false; $("play").textContent = "Play"; }
+$("play").addEventListener("click", () => {
+  if (!cur) return;
+  if (playing) return stop();
+  if (cur.T >= cur.T1 - 0.01) cur.T = cur.T0;
+  playing = true; $("play").textContent = "Pause"; lastTick = performance.now(); requestAnimationFrame(tick);
+});
+function stepFrame(dir) {
+  if (!cur) return; stop();
+  const f = cur.frames[camOrder()[0]], i = Math.max(0, Math.min(f.t.length - 1, frameAt(f, cur.T) + dir));
+  seekTo(f.t[i] + 1e-4);
+}
+$("back").addEventListener("click", () => stepFrame(-1));
+$("fwd").addEventListener("click", () => stepFrame(1));
+$("overlay").addEventListener("change", () => { if (cur) { cur.shown = {}; show(); } });
+document.addEventListener("keydown", (e) => {
+  const tag = e.target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); step(1); }
+  else if (!cur) return;
+  else if (e.key === " " && tag !== "BUTTON") { e.preventDefault(); $("play").click(); }
+  else if (e.key === "ArrowLeft") stepFrame(-1);
+  else if (e.key === "ArrowRight") stepFrame(1);
+});
+
+let resizing = 0;
+window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => { if (cur) renderStrip(); }, 150); });
+
+refresh();
+setInterval(refresh, 3000);
+setInterval(pollFiles, 3000);
+</script>
+</body>
+</html>

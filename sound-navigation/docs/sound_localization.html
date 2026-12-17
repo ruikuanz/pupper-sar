@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pupper sound localization system</title>
+<style>
+:root{color-scheme:light;--ink:#172a38;--muted:#496170;--line:#d7e2e8;--accent:#176784}
+*{box-sizing:border-box}body{margin:0;background:#eef3f6;color:var(--ink);font:17px/1.65 system-ui,sans-serif}
+main{max-width:960px;margin:30px auto;background:white;padding:48px 58px;border-radius:14px}
+h1{font-size:36px;line-height:1.18;margin:8px 0 20px}h2{font-size:24px;line-height:1.3;margin:38px 0 12px}
+h3{font-size:19px;margin:25px 0 8px}p{margin:12px 0}.eyebrow{color:var(--accent);font-weight:700;letter-spacing:.1em;font-size:12px;text-transform:uppercase}
+.lead{font-size:20px}.note{background:#f0f7fa;border-left:4px solid var(--accent);padding:14px 20px;margin:22px 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em}code{overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f8;border-radius:8px;padding:16px 20px;line-height:1.6}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:18px 0}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#f3f6f8}
+svg{display:block;width:100%;height:auto;margin:18px auto}a{color:var(--accent)}footer{font-size:14px;color:var(--muted);border-top:1px solid var(--line);padding-top:18px;margin-top:35px}
+@media(max-width:650px){main{margin:0;padding:28px 20px;border-radius:0}h1{font-size:29px}table{font-size:13px}th,td{padding:7px}}
+@media print{body{background:white;font-size:11pt}main{padding:0;margin:0;max-width:none}h1{font-size:26pt}h2{break-after:avoid}pre,svg,.note,tr{break-inside:avoid}a{color:inherit}footer{font-size:9pt}}
+</style>
+</head>
+<body><main>
+<div class="eyebrow">SAR Pupper · How it works</div>
+<h1>Pupper sound localization system</h1>
+<p class="lead">Four microphone channels estimate the direction of a sound from differences in arrival time. Navigation starts toward the first usable bearing, takes short steps while listening again, and refines its direction using the robot’s existing motion stack.</p>
+<p>The current live localizer estimates a bearing. It uses a plane-wave approximation and does not measure dependable source distance. Keyword detection and navigation run as separate components. The explanation below describes the checked-out implementation, including the filters that currently reject some real recordings.</p>
+
+<h2>Deployed path and separate experiments</h2>
+<table><thead><tr><th>Mode</th><th>What it does</th><th>Connection to robot motion</th></tr></thead><tbody>
+<tr><td>Current GCC-PHAT localizer</td><td><code>sound-localization/localize_angle.py</code> estimates three delays and fits a plane-wave direction.</td><td>The existing <code>sound_node.py</code> runs it by default and publishes to navigation. Its code and deployment configuration are preserved.</td></tr>
+<tr><td>Help phrase detector</td><td><code>experiments/help_detector.py</code> detects configured English words using the existing local keyword model.</td><td>Standalone JSON reports; no ROS commands and no speech gating of navigation.</td></tr>
+<tr><td>Spherical SRP-PHAT</td><td><code>experiments/localize_srp.py</code> combines six pairwise correlation curves over candidate source positions.</td><td>Standalone diagnostic output; not selected by the default launch.</td></tr>
+<tr><td>Range experiment</td><td><code>sound-localization/localize_position.py</code> explores exact spherical TDOA position and range.</td><td>Standalone experiment; its distance estimate does not drive Pupper.</td></tr>
+</tbody></table>
+<p>Run the current robot workflow with <code>bash start.sh</code> from <code>~/sar-pupper/sound-navigation</code>. Adding these experiments does not replace its localizer or change which sounds navigation uses. The existing two-microphone test is also preserved in <code>sound-localization/localize_stereo.py</code>.</p>
+
+<h2>Microphone layout and angle convention</h2>
+<p>One receiver supplies four separate audio channels. The configured rectangle is 120 mm across and 234 mm from front to back. Channel identity must be verified by speaking near each transmitter separately; transmitter labels and physical position do not automatically establish USB channel order.</p>
+<svg viewBox="0 0 720 400" role="img" aria-label="Top view of Pupper: channel 1 front left, channel 2 front right, channel 3 rear left, channel 4 rear right, 120 millimeters wide and 234 millimeters long. Front is zero degrees, right plus 90, left minus 90.">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#176784"/></marker></defs>
+<rect x="260" y="105" width="200" height="205" rx="22" fill="#eef6fa" stroke="#bed5e0"/>
+<path d="M360 190V48M385 205H610M335 205H110M360 230V350" stroke="#176784" stroke-width="2" marker-end="url(#arrow)"/>
+<g fill="#172a38" font-family="system-ui,sans-serif" font-size="17" text-anchor="middle">
+<text x="360" y="28">FRONT · 0°</text><text x="636" y="235">RIGHT · +90°</text><text x="85" y="235">LEFT · −90°</text><text x="360" y="382">BACK · ±180°</text>
+<text x="360" y="83" font-size="15">120 mm</text><text x="550" y="170" font-size="15">234 mm</text>
+<text x="244" y="125" text-anchor="end">Mic 1 / CH1</text><text x="476" y="125" text-anchor="start">Mic 2 / CH2</text>
+<text x="244" y="302" text-anchor="end">Mic 3 / CH3</text><text x="476" y="302" text-anchor="start">Mic 4 / CH4</text>
+</g><g fill="#176784"><circle cx="275" cy="120" r="9"/><circle cx="445" cy="120" r="9"/><circle cx="275" cy="295" r="9"/><circle cx="445" cy="295" r="9"/></g>
+</svg>
+<p>The localizer uses coordinates <b>x right, y backward</b>, relative to the rectangle center. Its output bearing is <b>0° forward, positive right, negative left</b>. Internally, ROS navigation uses radians with positive angles to the left. The existing sound adapter converts between them:</p>
+<pre>navigation_bearing_rad = −localizer_bearing_deg × π / 180
+target_heading_rad    = wrap(robot_IMU_yaw + navigation_bearing_rad)</pre>
+<p>For example, a printed bearing of +30° means turn right by 30°. It becomes −0.524 radians in navigation. Changing physical mounting requires updating the channel map and geometry; physically moving the mics out of a rectangle or out of one plane requires a more general position model.</p>
+
+<h2>Arrival time gives path difference</h2>
+<p>Let <code>s</code> be the sound source, <code>pᵢ</code> microphone i, and <code>c = 343 m/s</code> the assumed speed of sound. The exact direct-path model is:</p>
+<pre>rᵢ = ‖s − pᵢ‖
+tᵢ = t₀ + rᵢ / c
+τᵢ₁ = tᵢ − t₁ = (rᵢ − r₁) / c</pre>
+<p>The unknown emission time <code>t₀</code> cancels when arrivals are subtracted. We measure the time difference of arrival, or TDOA, without knowing when the speaker began. A positive delay relative to CH1 means the other channel received the sound later.</p>
+<pre>dᵢ₁ = delay in samples = sample_rate × τᵢ₁
+path_difference_m = c × dᵢ₁ / sample_rate</pre>
+<p>At 48 kHz, one sample is 20.83 microseconds or approximately 7.15 mm of sound travel. For any source position, a microphone pair’s path difference cannot exceed the distance between those two microphones.</p>
+<table><thead><tr><th>Baseline</th><th>Length</th><th>Maximum direct-path delay at 48 kHz</th></tr></thead><tbody>
+<tr><td>Left to right</td><td>0.120 m</td><td>0.350 ms ≈ 16.8 samples</td></tr>
+<tr><td>Front to back</td><td>0.234 m</td><td>0.682 ms ≈ 32.7 samples</td></tr>
+<tr><td>Diagonal</td><td>0.263 m</td><td>0.767 ms ≈ 36.8 samples</td></tr>
+</tbody></table>
+<p>The current script searches all three CH1 comparisons using the diagonal limit. That is a valid overall bound, but is too permissive for the shorter pairs; applying each pair’s own bound would improve peak selection.</p>
+
+<h2>How GCC-PHAT estimates the delay</h2>
+<p>The capture code reads four channels from one audio stream, gathers a 0.35 second frame by default, and checks its combined RMS level. Once a frame crosses the threshold, it compares CH1 with CH2, CH3, and CH4. Another estimate requires the sound level to fall below 65 percent of the trigger threshold first. A continuous voice therefore does not necessarily produce continuous updates.</p>
+<p>For each pair, <code>gcc_phat_tdoa()</code> subtracts the channel means, computes Fourier transforms, and forms a cross spectrum. PHAT divides each frequency bin by its magnitude, emphasizing relative timing rather than which microphone was louder.</p>
+<pre>X₁ = FFT(channel_1)
+Xᵢ = FFT(channel_i)
+G  = Xᵢ × conjugate(X₁)
+P  = G / max(|G|, ε)
+correlation = inverse_FFT(P)
+delay = lag of the strongest peak inside the allowed interval</pre>
+<p>A parabola fitted to the peak and its two neighbors gives a fractional-sample delay. Fractional output does not guarantee fractional-sample accuracy: echoes, narrow frequency content, processing, and wireless channel timing can shift or duplicate the peak.</p>
+<p>Four USB tracks establish separate channels. They do not by themselves prove that all transmitter paths preserve acoustic timing accurately enough for localization. A fixed channel offset can be calibrated; a changing offset cannot be corrected by one fixed calibration.</p>
+<p>The upstream robot config selects <code>dji.device: "pulse"</code> to capture through PipeWire rather than opening the raw receiver exclusively. The selected source still needs to route all four independent transmitter channels correctly. A generic input advertising 32 channels is not evidence of four real microphone signals. The wrapper detects some PortAudio startup errors and restarts the capture process; its status reports the selected device and any detected stream failure.</p>
+
+<h2>How the current script turns delays into an angle</h2>
+<p>For a source far enough from the array, its curved wavefront is approximately a plane over the microphone rectangle. If <code>u</code> is the horizontal direction vector toward the source, the distance difference becomes approximately linear:</p>
+<pre>rᵢ − r₁ ≈ −(pᵢ − p₁) · u
+Aᵢ       = −(pᵢ − p₁)
+bᵢ       = c × dᵢ₁ / sample_rate
+û        = least_squares(A, b)
+bearing  = atan2(ûₓ, −ûᵧ) × 180 / π
+fit      = √(ûₓ² + ûᵧ²)</pre>
+<p>There are three measured delays and two horizontal components, so least squares finds the direction that best explains all three measurements. In the ideal plane-wave case, <code>fit</code> is approximately 1 for a horizontal source and smaller for a source above or below the array. It is the magnitude of the fitted horizontal direction vector, <b>not an error score or a calibrated probability</b>.</p>
+<p>For an ideal source directly in front, CH2 arrives with CH1 and the rear microphones arrive later: approximately <code>[d₂₁, d₃₁, d₄₁] = [0, +32.7, +32.7]</code> samples. Directly right gives approximately <code>[−16.8, 0, −16.8]</code>. These are horizontal, distant-source examples, not required measurements for a nearby elevated speaker.</p>
+
+<h2>What inconsistent and uncertain mean</h2>
+<p>The ROS wrapper adds a plane-wave consistency check. In an ideal rectangle, its predicted diagonal delay equals the sum of the two edge delays:</p>
+<pre>closure_residual = d₄₁ − d₂₁ − d₃₁</pre>
+<p>The wrapper labels a bearing <code>inconsistent</code> and gives it zero confidence when the absolute residual exceeds <code>dji.max_residual_samples</code>. The upstream default is now 6 samples, increased from 3. If that test passes but <code>fit</code> is outside 0.5–1.25, it assigns the configured caution confidence, default 0.3. Navigation normally requires at least 0.5. The underlying GCC-PHAT and plane-wave angle calculation are unchanged.</p>
+<div class="note"><b>Nearby sources and actual mounting matter.</b> The exact spherical-wave distances do not generally satisfy the plane-wave closure equation. A nonzero residual can come from wavefront curvature, microphone placement, wrong channel order, reflections, or channel timing. The log label alone does not identify the cause. Raising the threshold accepts more measurements but does not establish that their direction is correct.</div>
+<p><code>uncertain near 0°</code> is misleading wording in the current script. It means the fitted delay magnitude was below the deadband, even if the provisional angle was +49° or +160°. Small delays may come from an overhead source, channels carrying nearly the same signal, silence/noise, or timing estimation failure. A sound straight ahead in the microphone plane normally produces substantial front-to-back delays and should not be rejected merely for having bearing 0°.</p>
+<p>A useful comparison fits the geometry actually mounted on the robot, uses physical limits for each pair, and inspects correlation quality. For nearby sources, exact spherical-wave predictions provide an alternative to planar closure. Repeated agreement in bearing can supplement these checks, but repeatedly wrong peaks or a channel offset can also look stable.</p>
+<p>A separate <a href="../experiments/README.md#run-the-srp-test">SRP-PHAT experiment</a> now implements that spherical search for the confirmed same-height 120 × 234 mm rectangle. It combines the full correlation curves from all six pairs, uses each pair's physical lag bound, and searches bearing, horizontal range, and height. It reports ambiguity between competing bearings; best-fitting range and height remain search candidates rather than dependable distance measurements. The live navigation path described here still uses the original angle script.</p>
+
+<h2>How a bearing reaches the legs</h2>
+<pre>Four audio channels
+    ↓ sound-localization/localize_angle.py
+Three GCC-PHAT delays → least-squares direction → printed bearing
+    ↓ robot/dji_bearing.py
+Parse output → assign fit/consistency confidence
+    ↓ robot/sound_node.py
+/sound/bearing JSON and /sound/status heartbeat
+    ↓ robot/sound_adapter.py and robot/nav_node.py
+Convert sign and units → combine with IMU yaw → nav/mission.py
+    ↓ nav/heading.py
+First usable bearing → short step → listen and refine heading
+    ↓ enough bearings agree or step limit reached
+Follow the line / stop and listen again / stop at obstacles
+/nav_cmd_vel → velocity mux → walking controller</pre>
+<p>The first usable bearing begins a step toward the estimated source. Each step advances about 0.3 m, then the robot stops and listens for up to 6 seconds before updating the estimate. Listening requires 0.6 seconds of stillness and no active speech quiet period. Rejected or uncertain bearings do not become usable merely because the robot now starts sooner.</p>
+<p>The mission commits to a line when three bearings agree within the configured 15° grouping tolerance, using a 30 second collection window, or after six steps. During the step phase it blends new bearings into its heading estimate and uses agreement to handle conflicting directions. Once following the line, it normally stops about every meter to listen for up to 6 seconds and correct its heading. These listening stops are suppressed during the team's projectile signal and once the cover is seen.</p>
+<p>Terrain agility supplies obstacle reports rather than steering around objects. Navigation stops for tall obstacles in its lane, including the cover; the operator can clear an obstacle and resume, or signal that the survivor has been found. While moving, camera scans older than 0.75 seconds cause a stop; a scan outage lasting more than 10 seconds enters HOLD. With dodging enabled and armed, the projectile phase makes Pupper stand still to dodge, then listen before continuing.</p>
+<p>The velocity mux gives priority to joystick, then dodge, terrain, navigation, and LLM commands. During active states with motion allowed, navigation sends zero velocity when it has no other command, so lower-priority LLM commands cannot take over those gaps. Disabling navigation output does not disable all other inputs. Path progress comes from integrating motion commands with calibration factors and IMU heading; it is not microphone-derived source range.</p>
+
+<h2>Direction distance and words are separate outputs</h2>
+<p>The four-channel angle script localizes any sound loud enough to trigger it. It does not check for the word <b>Help</b>. Phrase detector code still exists, but navigation no longer subscribes to its detection topic and the default launcher leaves it off. The operator's <code>found</code> command ends the search and enters comfort; <code>phrase</code> remains an alias for that manual command. Turning the optional phrase detector on does not reconnect its detections to navigation.</p>
+<p>A separate <a href="../experiments/README.md">Help detection experiment</a> now reuses that keyword engine with configurable target phrases. It prints detections as JSON without controlling the robot or altering the arrival-phrase configuration. It runs locally without Gemini. Recognition and localization are still separate: a detection's channel identifies which recognizer fired, not a source bearing, and its processed-audio timestamp is not yet a synchronization link to a localization frame.</p>
+<p>Distance estimation needs the exact relation <code>cτᵢ₁ = ‖s − pᵢ‖ − ‖s − p₁‖</code>; this spherical model is separate from the live bearing calculation. Small arrays have little range information for distant sources; planar layouts also have above/below ambiguity and symmetric source positions can be degenerate. A plausible bearing does not establish a reliable range. Associating a direction specifically with a person saying Help will require connecting speech detection to the corresponding audio interval.</p>
+
+<h2>Run and compare the experiments</h2>
+<p>These commands run on Pupper from <code>~/sar-pupper/sound-navigation</code>. The original GCC-PHAT script and SRP-PHAT script use NumPy and sounddevice. To test the original standalone angle output, run:</p>
+<pre>python3 sound-localization/localize_angle.py --device pulse</pre>
+<p>For the SRP experiment, use the same channel order and geometry:</p>
+<pre>python3 experiments/localize_srp.py --live --device pulse --debug
+
+# Record a known location, then replay the same audio for debugging:
+python3 experiments/localize_srp.py --live --device pulse --seconds 15 --record front_1m.wav
+python3 experiments/localize_srp.py --wav front_1m.wav --debug --profile-csv /tmp/srp-profile.csv</pre>
+<p>Use different recording names for front, right, back, and left. Start about 1 m away and note mouth height relative to the microphones. Unlike the original event-triggered script, SRP updates every above-threshold frame, normally four times per second. Use <code>--list</code> to identify a different input device and <code>--threshold 0.005</code> if clear speech does not reach the default 0.01 RMS trigger. Choosing a lower trigger also admits more noise.</p>
+<p>The SRP score evaluates the predicted delay for every microphone pair at each candidate position:</p>
+<pre>predicted_delayᵢⱼ(s) = sample_rate × (‖s − pⱼ‖ − ‖s − pᵢ‖) / c
+score(s) = mean over the six pairs of normalized_GCCᵢⱼ(predicted_delayᵢⱼ(s))
+best position = candidate with the largest score
+bearing profile(θ) = largest score across ranges and heights at bearing θ</pre>
+<p>For each pair, the GCC curve is normalized by its largest absolute value within that pair's acoustic delay bound. The search uses a 2° bearing grid, horizontal ranges from 0.3 to 8 m, and heights from 0 to 1.5 m above the microphone plane by default. <code>--ranges</code> and <code>--heights</code> accept comma-separated lists. A flat array cannot distinguish a source above it from its reflection below the array plane.</p>
+<p>Output includes the bearing, score, support from the six pairs, and the score gap to the best competing direction at least 20° away. <code>ambiguous</code> means the competing direction is too similar in score; <code>low_score</code> means the best candidate has weak support. The displayed score and gap are diagnostics, not calibrated confidence probabilities. <code>--debug</code> prints independent pair peaks and spherical predicted delays, while the CSV stores the latest bearing-score profile. Candidate range and height are useful for diagnosing model fit but are not dependable source measurements.</p>
+<p>To run the Help detector separately, install its dependencies in an isolated environment and fetch the existing keyword model once:</p>
+<pre>python3 -m venv --system-site-packages .venv-help
+.venv-help/bin/python -m pip install -r experiments/help-requirements.txt
+bash tools/get_keyword_model.sh
+.venv-help/bin/python experiments/help_detector.py --live --device pulse --channels 4
+
+# Supplying phrases replaces the default HELP target:
+.venv-help/bin/python experiments/help_detector.py --live --device pulse \
+  --phrase "help" --phrase "help me"</pre>
+<p>The detector prints a phrase, one-based channel number, and processed-audio detection time as JSON. Its cooldown merges nearby detections across channels. The first decoder to match determines the reported channel; it does not identify the closest microphone or person. The detection time is not the exact start of the word. Matching recognized speech to a source direction will require shared audio capture and sample indices.</p>
+<p>The independent range script can be tried with <code>python3 sound-localization/localize_position.py --device pulse</code>. Treat its LOW CONFIDENCE and geometry warnings as part of an unfinished distance experiment. For all these tests, confirm that PipeWire's selected source is the four-channel receiver. Avoid two programs opening the raw receiver exclusively; sequential replay of saved recordings is more reproducible than separate live trials.</p>
+<p>Local synthetic checks exercise custom phrase detection, SRP bearing signs across all quadrants, nearby elevated sources, and a source that fails planar closure. Those checks establish code behavior; live room acoustics and DJI timing still require real recordings before changing the deployed estimator.</p>
+
+<h2>Run it on the robot</h2>
+<p>Run these commands on Pupper over SSH, using the upstream launcher and terminal client. The canonical folder is now <code>sound-navigation</code>; <code>path-navigation</code> is a compatibility link. Startup includes joint homing, so follow the setup and homing instructions in <a href="../../RUNNING.md">RUNNING.md</a> before starting the stack.</p>
+<pre>cd ~/sar-pupper/sound-navigation
+bash start.sh
+python3 tools/pupper watch</pre>
+<p><code>start.sh</code> starts the stack in the background and writes logs under <code>/tmp/sar-demo/</code>. It defaults to motion off, leaves the walking controller inactive, starts sound and terrain reporting, and enables scripted voice announcements. Gemini Live, the dodge node, and the phrase detector are off by default. Use <code>--gemini</code> to enable Gemini Live, <code>--no-voice</code> for silence, or <code>--dodge</code> to start dodging support. Gemini Live is separate from the <code>gemini_walk</code> locomotion controller.</p>
+<p>In another SSH terminal, operate the mission. The client loads the ROS environment when needed and asks before standing up or allowing motion:</p>
+<pre>cd ~/sar-pupper/sound-navigation
+python3 tools/pupper stand
+python3 tools/pupper motion on
+python3 tools/pupper start
+
+# During a run:
+python3 tools/pupper pause
+python3 tools/pupper resume
+python3 tools/pupper found       # Survivor found; enter comfort
+python3 tools/pupper end
+python3 tools/pupper motion off</pre>
+<p><code>tools/pupper</code> publishes to <code>/nav/command</code> and reads <code>/nav/telemetry</code> directly. A command being sent does not by itself prove that the mission accepted it; check status, events, and preflight results in the terminal. <code>python3 tools/pupper status</code> prints a snapshot, and <code>python3 tools/pupper log</code> follows the log. For automation, <code>--yes</code> skips the client's interactive confirmation prompts, so only use it when that action is already intended.</p>
+<p>Ctrl+C in <code>watch</code> closes only the monitor; the background stack keeps running. <code>motion off</code> only disables navigation output. To deactivate the leg controllers, use <code>bash robot/relax.sh --now</code>; Pupper's legs relax and it settles onto the floor. To shut down the full stack, use <code>bash stop.sh</code>. These software commands require a working connection and responsive robot services. The upstream deployment assumes the USB ports are occupied and no gamepad is connected; use the actual setup described in the runbook rather than assuming a joystick emergency stop is available.</p>
+<p>For component options, controller handling, and startup checks, and for the full sequence, read <a href="../../RUNNING.md">RUNNING.md</a>. The game is started separately by the operator during comfort; the default config no longer launches it automatically when the search ends.</p>
+
+<h2>Where to change or debug the system</h2>
+<table><thead><tr><th>File under sound-navigation</th><th>Responsibility</th></tr></thead><tbody>
+<tr><td><code>sound-localization/test_channels.py</code></td><td>Check independent transmitter channels and save a recording</td></tr>
+<tr><td><code>sound-localization/audio_utils.py</code></td><td>Input selection and GCC-PHAT delay estimation</td></tr>
+<tr><td><code>sound-localization/localize_angle.py</code></td><td>Audio frames, geometry, least-squares direction, and printed output</td></tr>
+<tr><td><code>robot/dji_bearing.py</code></td><td>Start the localizer, parse its lines, assign confidence, and track its health</td></tr>
+<tr><td><code>robot/sound_node.py</code></td><td>Publish bearings and sound status over ROS</td></tr>
+<tr><td><code>robot/sound_adapter.py</code></td><td>Normalize angle sign, units, and message format for navigation</td></tr>
+<tr><td><code>nav/heading.py</code> and <code>nav/mission.py</code></td><td>Group bearings, step and listen, refine a line, stop at obstacles, and process the operator's found command</td></tr>
+<tr><td><code>config/demo.yaml</code></td><td>Device, dimensions, thresholds, navigation settings, and required components</td></tr>
+<tr><td><code>experiments/help_detector.py</code></td><td>Independent Help and custom phrase detection using the existing keyword engine</td></tr>
+<tr><td><code>experiments/srp_phat.py</code> and <code>experiments/localize_srp.py</code></td><td>Six-pair spherical-wave search and its live or WAV diagnostic runner</td></tr>
+<tr><td><code>sound-localization/localize_position.py</code></td><td>Separate experimental source position and range solver</td></tr>
+<tr><td><code>start.sh</code>, <code>stop.sh</code>, and <code>tools/pupper</code></td><td>Start, monitor, command, and stop the upstream stack</td></tr>
+<tr><td><code>robot/stand_up.sh</code>, <code>robot/relax.sh</code>, and <code>robot/legs.sh</code></td><td>Activate or deactivate leg controllers, including when the voice server is absent</td></tr>
+</tbody></table>
+<footer>Receiver routing and live Pupper configuration must match the physical setup.</footer>
+</main></body></html>

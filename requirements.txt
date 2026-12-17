@@ -1,0 +1,5 @@
+# Everything the simulators and tests need on a laptop.
+# The robot itself already has ROS 2 Jazzy and the Pupper v3 software.
+-r subway-surfers/requirements.txt
+scipy
+pytest

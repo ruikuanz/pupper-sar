@@ -1,0 +1,63 @@
+# Terrain agility parameters. Everything here is read by terrain/config.py; the nodes take
+# the path of this file as their only argument (default: this file).
+#
+# Items marked CALIBRATE are estimates until you run the tools listed in README.md.
+
+camera:
+  # Lens model: the course's double-sphere parameters (follow_me_pupper/robot/camera_params.yaml),
+  # valid for the 1400 x 1050 image the course launch publishes.
+  image_width: 1400
+  image_height: 1050
+  fx: 228.81030
+  fy: 228.81030
+  cx: 680.0
+  cy: 479.0
+  xi: -0.00092
+  alpha: 0.62007
+  # Where the lens is, in the default standing pose.            CALIBRATE (tools/calibrate_camera.py)
+  height: 0.250          # m above the floor
+  pitch_deg: 0.0         # + = looking down
+  roll_deg: 0.0
+  yaw_deg: 0.0
+  x_forward: 0.145       # m ahead of the body centre (measure with a ruler: lens to mid-way between hips)
+  y_left: 0.0
+  # Steepest look-down angle at which the camera still sees floor past the robot's own chin.
+  # CALIBRATE: tools/view_debug.py shows where the robot's body starts in the picture.
+  near_depression_deg: 60.0
+  topic: /camera/image_raw/compressed
+  # Fixed white balance [red gain, blue gain] (Lab 5's values). The colours below are only
+  # valid with the white balance they were learned under. The Gemini launch already sets
+  # these; robot/standalone.launch.py sets them from here.
+  white_balance: [1.4, 3.3]
+
+colors:                   # OpenCV HSV (H 0..179, S and V 0..255)
+  # Only two things are known by colour: the floor (learned: tools/learn_colors.py floor) and
+  # the ball, which is never an obstacle. Obstacles are told apart by their shape.
+  ball: {h_lo: 30, h_hi: 52, s_min: 110, v_min: 110}                      # neon green
+  floor_file: floor_model.json     # written by tools/learn_colors.py, next to this file
+  adapt_floor: true                # keep learning the floor's colour from the patch just ahead
+
+scan:
+  rate_hz: 8.0
+  max_range: 2.5
+  tall_height: 0.060        # m: certainly at least this tall (reported as "tall")
+  cross_max_depth: 0.70     # m: deepest a low obstacle is assumed to be, for that "certainly"
+  min_run: 3
+  floor_gap: 3
+
+fsm:
+  corridor_half: 0.18
+  engage_range: 1.2         # m: start going around an obstacle in the lane this close
+  enabled: true             # false: start switched off; turn on with  ros2 topic pub -1 /terrain/enable std_msgs/Bool "data: true"
+  # Whoever may be driving, in the mux's priority order (robot/terrain_mux.yaml). Terrain
+  # agility only acts while one of these is commanding a walk.
+  intent_topics: [/llm_cmd_vel, /survivor_cmd_vel, /nav_cmd_vel, /person_following_cmd_vel, /terrain_test_cmd_vel]
+  cmd_topic: /terrain_cmd_vel
+  level_tilt_deg: 8.0
+
+steer:
+  clearance: 0.22
+  look_ahead: 1.0
+  speed: 0.35
+  max_yaw_rate: 1.0
+  speed_scale: 0.533         # actual / commanded walking speed.          CALIBRATE (README, "walking speed")

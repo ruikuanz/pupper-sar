@@ -1,0 +1,180 @@
+# Every number of the demo. nav/config.py holds the same values as defaults and reads this file
+# over them, so change a number HERE (for the room, the floor, the sound module) and nowhere else.
+# A name that is not a setting is an error when the node starts: nothing is ignored silently.
+# Distances are metres, speeds m/s, angles degrees. After editing: python3 -m pytest tests -q
+
+
+# The course, measured along the line from the start mark. "Demo instructions" in README.md is the same layout.
+# Measured on the demo floor, 2026-11-29: start 0, second listen 2 m, throws 3 to 5 m, survivor 5.97 m.
+# The survivor's place (cover_near, length) is for the simulation, the live view (tools/pupper watch) and the cues for
+# people ONLY: navigation never reads it. Pupper finds the survivor by sound and sight.
+course:
+  length: 5.1                     # Pupper's body centre when it stands in front of the cover (simulation, goto)
+  # The first 2 m are open floor: terrain agility walks around anything in the way.
+  refix_at: 2.0                   # second listen: not before this
+  throw_from: 3.0                 # throw window, by Pupper's body centre
+  throw_to: 5.0
+  cover_near: 5.52                # cover, near face: the survivor (5.97 m) is about 0.45 m behind it
+  cover_width: 1.2
+  thrower_along: 4.0              # throwers stand level with this
+  thrower_side: 3.0               # and this far either side of the line
+
+# The sound-direction module: how its bearings are turned into one fix.
+sound:
+  moe_deg: 5.0                    # its margin of error, as given: about +-5 degrees
+  # Since 2026-11-30 Pupper sets off on ONE bearing (step and listen, `seek` below). min_bearings is how many
+  # must agree, heard at its stops, before it commits to its line and walks on without stepping.
+  min_bearings: 3                 # bearings that must agree before Pupper commits to its line
+  spread_deg: 15.0                # they agree if they are within this of one another
+  window_s: 30.0                  # bearings older than this are forgotten (one bearing per call)
+  # 0: every bearing the script gives, i.e. every sound above
+  # dji.threshold, is acted on. The dji checks below only label it (logged, shown in watch), never reject it.
+  min_confidence: 0.0             # bearings reported with less confidence are logged, not used (0 = use all)
+  still_s: 0.6                    # Pupper must have stood still this long for a bearing to count
+  no_sound_after_s: 20.0          # say "I can't hear anyone yet"
+  turn_after_s: 60.0              # then turn a quarter and listen again
+
+# Step and listen (2026-11-30): from the first usable bearing Pupper turns toward it, walks step_m, stops and
+# listens (up to listen_s), takes the new bearing into what it believes, and steps again, until
+# sound.min_bearings agree or it has taken max_steps; then it commits to its line (walk, relisten).
+seek:
+  step_m: 0.3                     # m walked toward the voice between two listens (about 2 s of walking)
+  listen_s: 6.0                   # s standing still to listen at most (calls every 5 s); ends at the first good bearing
+  # true (30 Nov evening, from the live demo): listen, turn to what it heard, walk step_m, again, for the whole
+  # run. Never commits to a line by itself, so no relisten stops and no second listen. Stands still while dodging
+  # is armed; stops stepping for good on `pupper straight` (walks straight on to the cover) or `found` / `end`.
+  until_told: true
+  blend: 1.0                      # weight of the newest bearing (1.0: turn fully to what it just heard)
+  accept_deg: 45.0                # further than this from where it is heading a bearing is an echo, unless it repeats
+  max_steps: 6                    # until_told false only: then it commits to its line anyway
+
+# The four-microphone script (sound-localization/localize_angle.py), as robot/sound_node.py runs it.
+# Each value goes on its command line unchanged; these are the script's own defaults.
+dji:
+  script: sound-localization/localize_angle.py   # relative to sound-navigation/
+  python: python3                 # on the Pupper: system python3 (has numpy and sounddevice 0.5.2)
+  # "pulse": open the receiver through PipeWire, so Gemini (Chromium) and the tests can use it at the same time.
+  # A name like "Wireless Mic Rx" opens the raw card instead, which locks everyone else out (29 Nov).
+  device: "pulse"                 # "" = its auto-select ("DJI" or "Wireless Mic Rx" in the name); or an index or name part
+  rate: 48000
+  width_mm: 120.0                 # transmitters' left/right spacing (CH1-CH2, CH3-CH4)
+  height_mm: 234.0                # front/back spacing (CH1-CH3, CH2-CH4)
+  threshold: 0.01                 # RMS a sound must reach to be located. Tune in the room
+  frame_seconds: 0.35
+  deadband_samples: 1.5
+  # Checks on its numbers, made in robot/dji_bearing.py. They set the confidence logged with each bearing; with
+  # sound.min_confidence 0 a bearing that fails one is still used.
+  fit_low: 0.5                    # fit magnitude is cos(elevation); below this the delays are wrong (its warning: 0.15)
+  fit_high: 1.25                  # the script's own limit
+  caution_confidence: 0.3         # confidence of a bearing whose fit is outside fit_low..fit_high
+  max_residual_samples: 6.0       # |CH4 - (CH2 + CH3)| above this: one pair locked onto a wrong peak, confidence 0
+  restart_s: 3.0                  # the script exits if the receiver is unplugged: start it again after this
+
+# Turning on the spot: the quarter turn when nothing is heard. (A step turns with walk.max_yaw_rate.)
+orient:
+  turn_rate: 0.8                  # rad/s, in place
+  min_rate: 0.25                  # rad/s: slower than this the legs do not turn
+  gain: 2.0                       # 1/s
+  done_deg: 5.0                   # the quarter turn when nothing is heard
+  timeout_s: 14.0                 # a quarter turn, or the turn at the start of a step, gives up after this
+
+# Walking the line.
+walk:
+  # Both 0.30: the one commanded speed the legs' real speed has been measured at (reckon.forward_factor).
+  # On the floor Pupper then moves at about 0.16 m/s.
+  cruise: 0.3                     # m/s commanded in zone 1
+  gauntlet: 0.3                   # m/s commanded in zone 2
+  look_ahead: 1.0                 # m: aim at the point this far ahead on the line
+  max_off_line_deg: 25.0          # never point further than this from the line to get back to it
+  yaw_gain: 1.5                   # 1/s
+  max_yaw_rate: 0.6               # rad/s
+  turn_in_place_deg: 35.0         # heading error beyond which it stops walking and turns
+  min_forward: 0.1                # m/s while walking and turning at once
+  brake_s: 0.5                    # s of zero commands when stopping, before going silent
+  # Since 2026-11-30 it never walks around anything and never backwards: terrain agility only reports.
+
+# Distance along the line, from the commands the legs were sent. CALIBRATE the factors on the demo floor.
+reckon:
+  # MEASURED ONCE, 2026-11-26, on our demo floor: 0.80 m in 5 s from standing with 0.30 m/s commanded.
+  # Re-measure over 4 m at walk.cruise before trusting any distance (README, "First time on the robot").
+  forward_factor: 0.53            # actual / commanded, forwards, at the speeds above
+  sideways_factor: 0.53           # not measured: taken to be the same
+  lag_s: 0.2                      # the legs follow a command about this late
+
+# The second call, about 2 m in.
+refix:
+  enabled: true
+  min_bearings: 1                 # bearings that must agree before a fix is believed
+  gather_s: 2.5                   # after the first bearing, wait this long for the second
+  accept_deg: 20.0                # a bearing further than this from where the survivor should be is an echo
+  timeout_s: 6.0
+
+# Listening stops on the way: Pupper turns toward the voice as it walks. Every every_m it stands for stop_s,
+# says nothing, and listens; a voice within accept_deg of the line turns the line toward it (at most
+# max_change_deg a stop). Not during a walk-around, a dodge or the team's throws, nor once the cover is seen.
+relisten:
+  enabled: true
+  every_m: 1.0                    # m along the line between stops (about 6 s of walking)
+  stop_s: 6.0                     # s at most (the survivor calls every 5 s); ends at the first good bearing
+  accept_deg: 25.0                # within this of the line, one bearing turns it (echoes are mostly 30-90 off)
+  far_deg: 120.0                  # up to this, two that agree do (the line may be wrong); beyond: an echo
+  max_change_deg: 45.0            # the line turns by at most this at one stop
+  keep: 0.3                       # weight of the old line against what was heard (0 = turn fully to the voice)
+
+# The last 4 m: dodging.
+gauntlet:
+  arm_dodge: true
+  team_signal: true               # dodging armed only between the team's "projectiles" and "projectiles over"
+  stand_for_throws: true          # and Pupper stands still to dodge until "projectiles over", then listens and walks on
+  # Something tall this close in the lane (the cover or anything else): Pupper stands still where it is and walks
+  # on by itself once the lane has been clear for lane_clear_s. It never walks around it, and never takes it for
+  # arriving (30 Nov evening): only the operator's "found" ends the search, and dodging can still be armed.
+  obstacle_stop_range: 0.6        # m from the lens
+  lane_half: 0.2
+  lane_clear_s: 1.0               # s the lane must stay clear before it walks on
+  min_obstacle_range: 0.25        # m: tall things nearer than this to the lens are part of Pupper in view, ignored
+
+# Stopping at the cover and waiting for the operator. The search ends only with the operator's "found"
+# (`tools/pupper found`); the phrase detector is no longer part of the mission.
+arrive:
+  cover_min_width: 0.8            # m: a tall thing ahead this wide or wider is the cover, at any distance
+  cover_cone_deg: 35.0
+  stop_range: 0.45                # m from the lens to the cover at which to stop
+  home_on_cover: true             # steer at the middle of the cover once it is seen
+  home_max_deg: 20.0
+  hard_stop: 7.2                  # m: the end of the floor. A room limit for safety, not where the survivor is
+  repeat_s: 10.0                  # say "I'm here" again this often while waiting for the operator
+  give_up_s: 30.0                 # then tell the team and wait for the operator
+
+# When the search ends: the comfort state, then the subway-surfers game.
+comfort:
+  # "" since 29 Nov evening: the operator starts subway surfers on the laptop in comfort (tools/play_game.sh, or tools/pupper game start).
+  # "bash robot/start_game.sh" starts it by itself when comfort starts instead.
+  command: ""                     # run once when comfort starts; "" = none
+  cwd: ""                         # folder to run it in ("" = sound-navigation/). The game can also watch /mission/mode
+
+# What must be alive before a run starts, and what pauses one.
+safety:
+  stale_s: 1.0                    # a component not heard from for this long is not alive
+  tilt_deg: 25.0                  # more than this: fallen or being carried, pause
+  joystick_release_s: 1.0         # carry on this long after the joystick lets go
+  require: [imu, walking, sound, terrain]   # dodge is optional (start.sh --dodge): Arm dodging says if it is missing
+  hold_still: true                # zeros during a run when there is nothing else to send, so Gemini (/llm_cmd_vel) cannot move Pupper
+  scan_stale_s: 0.75              # walking: no /terrain/obstacles for this long and Pupper stands still until one comes
+  scan_hold_s: 10.0               # ... and still none after this long: HOLD (never walk blind into the cardboard)
+  imu_hold_s: 3.0                 # no IMU reading for stale_s: stand still, carry on when it is back; HOLD after this long
+
+# ROS names. /sound/bearing and /sound/status come from robot/sound_node.py, which runs
+# localize_angle.py and passes its bearing on unchanged: degrees, 0 = nose, positive to the RIGHT.
+topics:
+  cmd: /nav_cmd_vel
+  sound: /sound/bearing
+  sound_type: json                # json | float32 | float64 | vector3
+  sound_units: deg                # deg | rad
+  sound_positive: right           # left (ROS) | right (compass). localize_angle.py: positive to the right
+  sound_zero_deg: 0.0             # where the module's zero points, measured from the nose, left positive
+  sound_json_key: bearing
+  sound_status: /sound/status
+  walking_controllers: [gemini_walk, neural_controller, neural_controller_default, neural_controller_default_alt,
+  neural_controller_student]
+  robot_server: http://127.0.0.1:8000
